@@ -1,0 +1,46 @@
+# Changelog
+
+## 0.1.0-preview.6 — build 006 — 2026-12-11
+
+- Add configurable hotkeys, Ctrl/Alt/Shift combinations and per-action `NONE`.
+- Add global hotkey disable without disabling the saved wind setting.
+- Match exact modifier state; reject duplicate/invalid or reserved bindings.
+- Retain previous valid bindings after a bad live reload so the reload key can recover.
+- Show configured controls on the slider and welcome card.
+- Add parser, collision, focus, modifier and hold-repeat checks.
+
+## 0.1.0-preview.5 — build 005 — 2026-12-11
+
+- Replace the brief startup slider with an animated welcome card: “You're running Kilroy's Dynamic Wind”.
+- Show version/build and saved wind percentage, with smooth slide-in and slide-out.
+- Keep the normal slider for adjustments; hotkeys interrupt the welcome card immediately.
+- Add optional `StartupBanner=0` and animation timing/alpha tests.
+- Installed and observed the welcome card in the game at 5120×1440 with saved 30% strength.
+
+## 0.1.0-preview.4 — build 004 — 2026-12-11
+
+Private intermediate build; superseded before installation.
+
+- Hide the indicator during startup; show it only for wind hotkeys.
+- Initialize the HUD after startup delay so its window has a responsive message loop.
+- Parse/save settings independently of the game's numeric locale.
+- Show build number on HUD; retain embedded version metadata and startup logging.
+- Add portable CMake build, MIT license for original code and release documentation.
+
+## 0.1.0-preview.3 — build 003 — 2026-12-11
+
+- Fix initially invisible HUD with explicit topmost/owner handling and dedicated thread DPI context. User confirmed visibility.
+- Check surface allocation and layered-window errors; log presentation diagnostics.
+- Test actual alpha pixels at four HUD sizes.
+- Begin explicit Windows file version and build numbering.
+
+## 0.1.0-preview.2 — build 002 — 2026-12-11
+
+- Replace refused mid-hooks with original register-preserving result filter through CDAL.
+- Add real assembly ABI probe.
+- Confirm live scaling, held-key repeat, saved settings and F10 toggle in game.
+
+## 0.1.0-preview.1 — build 001 — 2026-12-11
+
+- Initial private prototype and original HUD design.
+- Refused wind hooks stayed off safely. Not a public release.
