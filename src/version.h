@@ -1,0 +1,8 @@
+#pragma once
+#define KILROY_VERSION "0.1.0-preview.6"
+#define KILROY_BUILD 6
+#define KILROY_BUILD_STRING "006"
+#define KILROY_FILE_VERSION 0,1,0,6
+#define KILROY_FILE_VERSION_STRING "0.1.0.6"
+#define KILROY_WIDE_IMPL(x) L##x
+#define KILROY_WIDE(x) KILROY_WIDE_IMPL(x)
