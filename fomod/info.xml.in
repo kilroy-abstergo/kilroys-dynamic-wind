@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<fomod>
+  <Name>Kilroy's Dynamic Wind</Name>
+  <Author>Kilroy</Author>
+  <Version>__KILROY_VERSION__</Version>
+  <Description>Adjust Crimson Desert's wind strength, or let Adaptive respond to the weather.</Description>
+  <Website>https://www.nexusmods.com/crimsondesert/mods/4865</Website>
+  <Id>4865</Id>
+</fomod>

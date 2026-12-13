@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Kilroy's Dynamic Wind</moduleName>
+  <requiredInstallFiles>
+    <file source="bin64\KilroyDynamicWind.asi" destination="bin64\KilroyDynamicWind.asi"/>
+  </requiredInstallFiles>
+  <installSteps order="Explicit">
+    <installStep name="Choose your wind controls">
+      <optionalFileGroups order="Explicit">
+        <group name="Installation" type="SelectExactlyOne">
+          <plugins order="Explicit">
+            <plugin name="Core only">
+              <description>Use F10 for Manual, Serenity and Vanilla. Requires an x64 ASI loader, CDAL 0.9.1 or 0.9.2 with its matching database and the x64 Visual C++ runtime. If switching from a manual installation, first back up and move your old Kilroy binaries out of the game. Keep your KilroyDynamicWind.ini.</description>
+              <files/>
+              <typeDescriptor><type name="Recommended"/></typeDescriptor>
+            </plugin>
+            <plugin name="Core and Adaptive weather">
+              <description>Includes the core and the field-weather reader. First install the core dependencies plus matching BSX and BSX.Lua (0.7.1 for CDAL 0.9.1 or 0.7.2 for CDAL 0.9.2). After upgrading, press Shift+F10 to select Adaptive. F10 shows the weather and wind target. Your existing Kilroy settings are kept.</description>
+              <files>
+                <file source="bin64\BSX\plugins\KilroyWindWeather.dll" destination="bin64\BSX\plugins\KilroyWindWeather.dll"/>
+              </files>
+              <typeDescriptor><type name="Optional"/></typeDescriptor>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+</config>
