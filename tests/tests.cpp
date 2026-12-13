@@ -80,6 +80,8 @@ int wmain(int argc,wchar_t** argv) {
     previous=1;for(int t=4200;t<=4800;++t){const auto m=hud_motion(static_cast<float>(t),static_cast<float>(t),true);check(m.alpha<=previous&&m.alpha>=0,"welcome exits smoothly without overshoot");previous=m.alpha;}
     Gdiplus::GdiplusStartupInput gdip_input;ULONG_PTR gdip_token=0;
     check(Gdiplus::GdiplusStartup(&gdip_token,&gdip_input,nullptr)==Gdiplus::Ok,"GDI+ init");
+    HudState preview;
+    preview.wind.actual=35;preview.wind.target=35;preview.wind.preference=35;
     for(bool welcome:{false,true})for(int width:{510,680,906,1020}) {
         const int height=width*156/680;
         std::vector<BYTE> pixels(static_cast<size_t>(width)*height*4,0);
@@ -87,15 +89,17 @@ int wmain(int argc,wchar_t** argv) {
             Gdiplus::Bitmap frame(width,height,width*4,PixelFormat32bppPARGB,pixels.data());
             Gdiplus::Graphics g(&frame);g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
             g.Clear(Gdiplus::Color(0,0,0,0));g.ScaleTransform(width/680.0f,height/156.0f);
-            paint_hud(g,{35,true,true,welcome});
+            preview.startup=welcome;paint_hud(g,preview);
         }
         size_t visible=0;for(size_t i=3;i<pixels.size();i+=4)if(pixels[i]>128)++visible;
         printf("HUD pixel buffer %dx%d: %zu visible pixels\n",width,height,visible);
         check(visible>static_cast<size_t>(width)*height/2,"layered HUD backing buffer has visible alpha");
     }
     Gdiplus::GdiplusShutdown(gdip_token);
-    if(argc>1)check(save_hud_preview(argv[1],{35,true,true}),"HUD preview renders");
-    if(argc>2)check(save_hud_preview(argv[2],{30,true,true,true}),"Welcome preview renders");
+    preview.startup=false;
+    if(argc>1)check(save_hud_preview(argv[1],preview),"HUD preview renders");
+    preview.startup=true;
+    if(argc>2)check(save_hud_preview(argv[2],preview),"Welcome preview renders");
     printf("PASS: %d checks (50,000 randomized native-path comparisons, gates, config, HUD).\n",checks);
     return 0;
 }
