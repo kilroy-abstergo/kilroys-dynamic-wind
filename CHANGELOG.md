@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.13 · Build 019 · 13 December 2026
+
+- Fixed the CDAL 0.9.2 version check that could leave wind at 100% with KDW-E201. CDAL 0.9.1 remains supported.
+- Added adjustable cloud, fog, rain and snow response, three transition speeds and an optional handoff to detected weather overrides.
+- Restored Auto after a Vanilla comparison and improved handling of stale weather samples.
+- Added F10 diagnostics, a read-only wind API and separate DMM Core and DMM Reader downloads.
+
+## 1.2.09 · Build 015
+
+Added the Hotkeys tab, controller bindings, shortcut conflict checks and icons for both wind sliders.
+
+## 1.1.05 · Build 011
+
+Published the Atmosphere package and a versioned source snapshot.
+
 ## 0.1.0-preview.6 — build 006 — 2026-12-11
 
 - Add configurable hotkeys, Ctrl/Alt/Shift combinations and per-action `NONE`.

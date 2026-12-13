@@ -1,72 +1,65 @@
-# Kilroy's Dynamic Wind
+# The Atmosphere Update
 
-**Keep the gusts. Choose their strength.**
+**Kilroy’s Dynamic Wind · Version 1.3.13 · Build 019**
 
-Dial wind down while you play, with a textured charcoal-and-gold indicator that appears when needed and fades afterward. Hold F7/F8 to adjust from 0–100%, or use F10 to return to native strength.
+*On a perfectly sunny afternoon in Pywel, I watched a patch of grass try to leave the continent. The tree beside it looked packed too. That’s how Kilroy’s Dynamic Wind happened.*
 
-**0.1.0-preview.6 · build 006.** Early public preview; read the included validation record for tested coverage.
+Pywel still decides when a gust starts and which way it blows. Kilroy lets you dial back its strength on a clear day and feel it pick up when a storm rolls in. Press **F10** to see the strength being applied and the target it’s moving toward.
 
-## Features
+## Tune the wind in game
 
-- Live 5% adjustments, held-key repeat and saved settings.
-- Gust timing remains driven by the game.
-- Original animated percentage, gold slider and build label.
-- Animated welcome card with version and saved strength; no mouse interaction or focus stealing.
-- CDAL gates leave wind unchanged when required functions are unavailable or changed.
+Open **F5** (Xbox **View + LB**), choose **Kilroy’s Dynamic Wind**, then open **Wind**. The gold gust marks the fixed Manual strength, from 0 to 100%. The sun and breeze mark the Adaptive calm baseline. Cloud and rain can raise it. [Optional Crimson Mod Menu 1.5.0](https://www.nexusmods.com/crimsondesert/mods/4701)
 
-## How to use
+![In game, Adaptive is active at a 10% calm baseline with a separate 15% Manual setting.](https://staticdelivery.nexusmods.com/mods/8969/images/4865/4865-1797087035-243914875.jpg)
 
-F7: less. F8: more. Hold to repeat. F10: toggle. F9: reload INI. The game must have focus. Default strength is 10%.
+## Make the shortcuts yours
 
-### Change hotkeys / avoid conflicts
+Open **Hotkeys**. Pick an action under **Keyboard** or **Controller**, select **Record**, then press your new key or button combination. Hold **Space** on **Save** for half a second. Close F5 to try it. All seven keyboard actions have defaults. Controller rows start unbound.
 
-1. Open `KilroyDynamicWind.ini` in the game's `bin64` folder, beside `CrimsonDesert.exe`.
-2. Find `[Hotkeys]` and change the keys. For example:
+![The in-game Hotkeys tab shows keyboard defaults and unbound controller rows.](https://staticdelivery.nexusmods.com/mods/8969/images/4865/4865-1797087055-1736787213.jpg)
 
-```ini
-[Hotkeys]
-Enabled=1
-Decrease=Ctrl+F7
-Increase=Ctrl+F8
-Reload=Ctrl+F9
-Toggle=Ctrl+F10
-```
+![The Open wind panel controller action is listening for a combination. Esc cancels recording.](https://staticdelivery.nexusmods.com/mods/8969/images/4865/4865-1797087059-946263714.jpg)
 
-3. Save the INI. Restart the game, or press the **previous Reload key** to apply it. With the defaults still loaded, that means F9; after the example above loads, Reload becomes Ctrl+F9. The HUD shows your chosen bindings.
+**Shortcut conflicts.** If two Kilroy actions share a binding, or you pick the menu or wheel shortcut, Save explains the conflict and keeps the previous settings. To swap two actions, change both rows before saving. For a clash with another mod, rebind the shortcut in either mod.
 
-Use `NONE` to disable one action, such as `Decrease=NONE`. Set `Enabled=0` under `[Hotkeys]` to disable all hotkeys while keeping the saved wind strength. Re-enable in the INI and restart.
+## Choose your wind mode
 
-Supports F1–F24, A–Z, 0–9, Home/End, Insert/Delete, PageUp/PageDown and arrow names, with optional Ctrl/Alt/Shift combinations. Give every active action a unique combination.
+- **Adaptive** with default settings uses your calm baseline on clear days. Cloud and fog allow a little more wind. Rain moves the target halfway toward full strength. Storm, snow and wind-only readings target 100% native wind. Transitions ease in.
+- **Manual** uses one strength everywhere and keeps the native gust rhythm.
+- **Serenity** sets a gentle 8% breeze.
+- **Vanilla** lets you compare with full native wind, then return to your previous mode.
 
-**Another mod using the same key can react at the same time.** If it ignores modifiers, Ctrl+F7 can still trigger its F7 action. Pick a different main key, or disable one binding. This mod cannot automatically detect or reserve another mod's hotkeys.
+## Install or update
 
-The welcome banner shows version and saved strength, slides in, stays readable, then slides out. Set `[HUD] StartupBanner=0` to disable just the welcome banner.
+**Build 019.** Fixes the version check that left wind at 100% on CDAL 0.9.2. F10 now explains why scaling is inactive. In F5, open Response to choose Classic, Steady or Cinematic, adjust the cloud, fog, rain and snow response, or use native wind during a detected weather override.
 
-## Requirements and installation
+**Before you start.** Close Crimson Desert. For all modes, install an x64 ASI loader, the Microsoft Visual C++ x64 runtime and CDAL 0.9.1 or 0.9.2 with its matching game database. For weather-aware Adaptive mode, add matching BSX and BSX.Lua. Use 0.7.1 with CDAL 0.9.1 or 0.7.2 with CDAL 0.9.2. The F10 panel works with the core mod. [CDAL](https://www.nexusmods.com/crimsondesert/mods/4659) · [BSX and BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660)
 
-Requires **CDAL 0.9.1**, separately installed from https://github.com/cdal-dev/CDAL/releases/tag/v0.9.1, and a working x64 ASI loader. Borderless/windowed mode is required for the desktop HUD.
+**With DMM 5.6.3.** Back up `bin64/KilroyDynamicWind.ini` outside the game folder. **Delete** removed it in our test. **Disable** kept it. In **Mods → Import**, choose only the **DMM Core** ZIP. Open **ASI Mods** and enable **KilroyDynamicWind** in the default `bin64` folder. No separate Mount step is needed for this ASI.
 
-Exit the game and disable other wind-intensity mods. Install official CDAL beside `CrimsonDesert.exe`, then place our ASI and INI in the same `bin64` folder. Start through Steam and allow roughly 20 seconds. Updating Kilroy's mod? Replace only the ASI to keep settings.
+**Updating an enabled DMM core?** After importing, click **Newer version in your mods folder: update** in **ASI Mods**. Import alone left the old build active. Check for Build 019 with F10 after launch. For Adaptive, manually merge the separate **DMM Reader** ZIP's `bin64` folder into the game root. Deleting the core leaves `bin64/BSX/plugins/KilroyWindWeather.dll` in place.
 
-## Scope and compatibility
+**With Vortex.** Manage the game with the Crimson Desert extension. Install the ZIP, choose *Core only* or *Core and Adaptive weather*, then enable and deploy. When moving from a manual install, back up the old Kilroy binaries outside the game folder first. [Vortex extension](https://www.nexusmods.com/site/mods/1746) · [Atmosphere (Build 019) main ZIP](https://www.nexusmods.com/crimsondesert/mods/4865?tab=files)
 
-Scales the game's shared dynamic wind/dust intensity. Dust and other consumers can also be affected; effects from separate weather systems may remain. At 0%, this getter contributes zero intensity. At 100%, it returns its native output.
+**Manual install.** For Core, copy KilroyDynamicWind.asi into the game’s bin64 folder. For Adaptive, merge the ZIP’s bin64 folder into the Crimson Desert folder. This puts the reader in bin64/BSX/plugins. When upgrading, back up the old Kilroy binaries and keep your own KilroyDynamicWind.ini.
 
-No save, on-disk game executable, Steam API or achievement edits are made by this mod. **Steam achievement unlocking has not been tested and is not guaranteed.**
+**First launch.** A fresh Auto profile starts at 15% until a valid field-weather reading arrives. Existing installs keep their settings. Use **Shift+F10** to cycle to Adaptive. If explicitly selected Adaptive loses its reading, wind returns to native strength.
 
-An exact CDAL database match and compatible instructions are required. Future patches may need updated CDAL or a new mod build. Other wind mods must stay disabled. Exclusive fullscreen and broad hardware/mod combinations are untested.
+## Default keyboard controls
 
-## Uninstall
+| Shortcut | Action |
+|---|---|
+| F10 | Open or close the wind panel |
+| F7 / F8 | Lower or raise strength in five-point steps. Hold to repeat. |
+| F9 | Reload your settings |
+| Shift+F10 | Cycle wind modes |
+| Ctrl+F10 | Compare with Vanilla and press again to resume |
+| Ctrl+Shift+F10 | Restore recommended wind settings and keep your bindings |
 
-Exit and remove this mod's ASI, INI and log, or reversibly disable it by renaming its ASI to `KilroyDynamicWind.asi.disabled`. Keep shared dependencies if other mods need them. No save restoration is required by this mod's design.
+Use borderless or windowed mode for the desktop HUD. The in-game menu and the F10 panel share the same wind settings.
 
-## Credits, source and disclosure
+## Help and credits
 
-**Kilroy:** concept, direction, gameplay testing and release owner. **OpenAI Codex:** generated implementation, procedural HUD artwork, tests and documentation under Kilroy's direction. Disclosure: **AI-Generated Content**, plus AI-generated page media.
+For support, include your build number, the weather you saw and KilroyDynamicWind-report.txt from bin64. Diagnostic files stay on your PC. [Support on Nexus](https://www.nexusmods.com/crimsondesert/mods/4865?tab=posts)
 
-**Ratty123 and CDAL contributors:** https://github.com/cdal-dev/CDAL — required address database and shared hook manager. Applicable source-available license/notices included. **ThirteenAG and contributors:** https://github.com/ThirteenAG/Ultimate-ASI-Loader — optional loader dependency.
-
-Independent implementation. No Calmer Dynamic Wind code, binary or assets are included. Original Kilroy code is MIT licensed: reuse/modification welcome with notices retained. Dependencies keep their own licenses.
-
-For support, supply the build number, game/CDAL versions, display mode/resolution, other wind/overlay mods and relevant `KilroyDynamicWind.log` lines. Review logs for private paths first. This mod makes no network requests.
-
+Design and earlier in-game testing by Kilroy. Build 019 reached 5% in Manual and 0% and 10% in sunny Adaptive conditions on a manual install. DMM 5.6.3 file management was tested separately in a disposable Windows folder. Launching through DMM and other DMM versions remain untested. Thanks to the CDAL, BSX, BSX.Lua and Crimson Mod Menu authors. OpenAI Codex assisted with code, UI, promotional art and documentation. The three menu screenshots above were captured in game.
