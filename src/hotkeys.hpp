@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
@@ -7,10 +8,72 @@
 
 namespace kilroy {
 enum Modifier : unsigned {Control=1,Alt=2,Shift=4};
-enum Action : size_t {Less,More,Reload,Toggle,ActionCount};
+enum Action : size_t {Less,More,Reload,Toggle,Panel,Cycle,Defaults,ActionCount};
 struct Hotkey {int key=0;unsigned modifiers=0;std::wstring label=L"NONE";};
 using Bindings=std::array<Hotkey,ActionCount>;
-inline Bindings default_bindings(){return {{{VK_F7,0,L"F7"},{VK_F8,0,L"F8"},{VK_F9,0,L"F9"},{VK_F10,0,L"F10"}}};}
+using PadBindings=std::array<std::string,ActionCount>;
+inline Bindings hud_bindings(const Bindings& keys,const PadBindings& pads,bool controller) {
+    auto shown=keys;
+    if(!controller) return shown;
+    static constexpr std::pair<std::string_view,std::wstring_view> names[]={
+        {"DPadUp",L"D-Up"},{"DPadDown",L"D-Down"},{"DPadLeft",L"D-Left"},{"DPadRight",L"D-Right"},
+        {"Back",L"View"},{"Start",L"Menu"},{"LeftStick",L"LS"},{"RightStick",L"RS"},
+        {"LeftShoulder",L"LB"},{"RightShoulder",L"RB"},{"LeftTrigger",L"LT"},{"RightTrigger",L"RT"}};
+    for(size_t i=0;i<ActionCount;++i) {
+        if(pads[i].empty()) continue;
+        auto& label=shown[i].label; label.clear();
+        std::string_view rest=pads[i];
+        while(!rest.empty()) {
+            const auto end=rest.find(',');
+            const auto button=rest.substr(0,end);
+            if(!label.empty()) label+=L"+";
+            const auto found=std::find_if(std::begin(names),std::end(names),[&](const auto& n){return n.first==button;});
+            if(found==std::end(names)) label.append(button.begin(),button.end()); else label+=found->second;
+            if(end==rest.npos) break;
+            rest.remove_prefix(end+1);
+        }
+    }
+    return shown;
+}
+inline std::string binding_text(std::wstring_view value) {
+    std::string text;
+    for(wchar_t ch:value) {
+        if(ch>127) return "<invalid>";
+        text+=static_cast<char>(ch);
+    }
+    return text;
+}
+inline bool operator==(const Hotkey& a,const Hotkey& b) {
+    return a.key==b.key && a.modifiers==b.modifiers;
+}
+// Canonical button names and ordering from CMM's public gamepad binding format.
+inline bool normalize_pad(std::string_view text,std::string& result) {
+    static constexpr std::string_view buttons[]={"DPadUp","DPadDown","DPadLeft","DPadRight",
+        "Start","Back","LeftStick","RightStick","LeftShoulder","RightShoulder",
+        "A","B","X","Y","LeftTrigger","RightTrigger"};
+    if (text.empty()) {result.clear(); return true;}
+    unsigned mask=0;
+    for (;;) {
+        const auto comma=text.find(',');
+        const auto part=text.substr(0,comma);
+        size_t i=0;
+        for (;i<std::size(buttons);++i)
+            if (part.size()==buttons[i].size() && !_strnicmp(part.data(),buttons[i].data(),part.size())) break;
+        if (i==std::size(buttons) || (mask & (1u<<i))) return false;
+        mask|=1u<<i;
+        if (comma==text.npos) break;
+        text.remove_prefix(comma+1);
+    }
+    result.clear();
+    for (size_t i=0;i<std::size(buttons);++i) if (mask & (1u<<i)) {
+        if (!result.empty()) result+=',';
+        result+=buttons[i];
+    }
+    return true;
+}
+inline Bindings default_bindings(){return {{{VK_F7,0,L"F7"},{VK_F8,0,L"F8"},{VK_F9,0,L"F9"},
+    {VK_F10,Control,L"Ctrl+F10"},{VK_F10,0,L"F10"},{VK_F10,Shift,L"Shift+F10"},
+    {VK_F10,Control|Shift,L"Ctrl+Shift+F10"}}};}
 inline bool parse_hotkey(std::wstring_view input,Hotkey& output){
     std::wstring value;for(wchar_t c:input)if(c!=L' '&&c!=L'\t'&&c!=L'\r'&&c!=L'\n')value+=c>=L'a'&&c<=L'z'?static_cast<wchar_t>(c-L'a'+L'A'):c;
     if(value==L"NONE"||value==L"OFF"){output={};return true;}

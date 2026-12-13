@@ -2,88 +2,88 @@
 #include <cdal/cdal.hpp>
 #include <cdal/hooks.hpp>
 #include <cdal/ids.hpp>
+#include <array>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
 #include <string>
-#include "wind_core.hpp"
 #include "hud.hpp"
+#include "runtime_check.hpp"
+static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates before enabling them");
 #include "wind_thunk.hpp"
-#include "version.h"
-#include "hotkeys.hpp"
+#include "diagnostics.hpp"
+#include "weather_mailbox.hpp"
+#include "cmm_menu.hpp"
+#include "wind_api.hpp"
 
-namespace ids = cdal::ids;
+namespace ids=cdal::ids;
 namespace {
-constexpr char kOwner[] = "Kilroy's Dynamic Wind";
-HMODULE g_module = nullptr;
+using namespace kilroy;
+constexpr char kOwner[]="Kilroy's Dynamic Wind";
+HMODULE g_module=nullptr;
+WeatherMailbox& mailbox(){static WeatherMailbox m;return m;}
+WindFeed feed;
 struct State {
+    Front front;
+    WeatherSample observation;
     std::atomic<bool> ready{false};
     cdal::hooks::Handle getter_hook;
     cdal::Feature feature{kOwner,"Dynamic wind scaling"};
-    std::filesystem::path ini, log;
-    bool enabled = true, valid = true, hud_enabled = true, dirty = false;
-    bool startup_banner = true;
-    kilroy::Bindings keys=kilroy::default_bindings();
-    bool keys_enabled=true,keys_valid=true;
-    unsigned key_revision=0;
-    float factor = 0.10f;
-    ULONGLONG changed = 0;
-    kilroy::Hud hud;
+    fs::path dir,ini;
+    Diagnostics diag;
+    Settings cfg=recommended();
+    bool panel=false,dirty=false,degraded=false,providerSeen=false,keysLoaded=false,reportPending=true;
+    bool controllerHints=false;
+    uint64_t changed=0,lastTick=0,lastHits=0,adjustments=0,saveAttempts=0;
+    unsigned invalid=0,healthy=0;
+    std::string session,gameVersion="unknown",database="unavailable",cdalVersion="unavailable",hookStatus="pending";
+    std::string healthStatus="awaiting calls";
+    WindDisplay display;
+    unsigned cdalApi=0;
+    WindIssue startupIssue=WindIssue::Missing;
+    bool menuEnabled=true;
+    bool hudOK=false;
+    Hud hud;
+    explicit State(fs::path folder):dir(std::move(folder)),ini(dir/L"KilroyDynamicWind.ini"),diag(dir/L"KilroyDynamicWind.log"){}
 };
-State* g_state = nullptr; // Allocated by the worker; deliberately lives until process exit.
-
-void log(const char* format, ...) {
+State* g_state=nullptr;
+fs::path sibling(const wchar_t* name){
+    wchar_t path[32768]{};const DWORD n=GetModuleFileNameW(g_module,path,32768);
+    return fs::path(std::wstring(path,n)).parent_path()/name;
+}
+std::string game_version(){
+    wchar_t path[32768]{};if(!GetModuleFileNameW(nullptr,path,32768))return "unknown";
+    DWORD unused=0, size=GetFileVersionInfoSizeW(path,&unused);if(!size)return "unknown";
+    std::vector<BYTE> bytes(size);if(!GetFileVersionInfoW(path,0,size,bytes.data()))return "unknown";
+    VS_FIXEDFILEINFO* v=nullptr;UINT len=0;
+    if(!VerQueryValueW(bytes.data(),L"\\",reinterpret_cast<void**>(&v),&len)||len<sizeof(*v))return "unknown";
+    char s[80];sprintf_s(s,"%u.%u.%u.%u",HIWORD(v->dwFileVersionMS),LOWORD(v->dwFileVersionMS),HIWORD(v->dwFileVersionLS),LOWORD(v->dwFileVersionLS));return s;
+}
+void event(Level lv,const char* area,const char* id,const std::string& msg){
+    if(g_state){g_state->diag.write(lv,area,id,msg);if(lv>=Level::Warning)g_state->reportPending=true;}
+}
+void log(const char* format,...){
     if(!g_state)return;
-    FILE* f=nullptr;
-    if(_wfopen_s(&f,g_state->log.c_str(),L"a")!=0||!f)return;
-    SYSTEMTIME t{};GetLocalTime(&t);fprintf(f,"[%02u:%02u:%02u] ",t.wHour,t.wMinute,t.wSecond);
-    va_list args;va_start(args,format);vfprintf(f,format,args);va_end(args);fputc('\n',f);fclose(f);
+    char line[1200]{};va_list args;va_start(args,format);vsnprintf_s(line,sizeof(line),_TRUNCATE,format,args);va_end(args);
+    const std::string msg=line;
+    if(msg.rfind("OFF",0)==0){g_state->hookStatus=msg.find("occupies")!=std::string::npos?"conflict: another wind modification":"failed compatibility or dependency check";event(Level::Error,"COMPAT","KDW-E201",msg+"; action=native");}
+    else if(msg.rfind("READY",0)==0){g_state->hookStatus="installed";event(Level::Info,"HOOK","KDW-I202",msg);}
+    else if(msg.rfind("HUD ERROR",0)==0)event(Level::Warning,"HUD","KDW-W301",msg);
+    else if(msg.rfind("HUD PRESENT",0)==0)event(Level::Debug,"HUD","KDW-D302",msg);
+    else event(Level::Info,"COMPAT","KDW-I203",msg);
 }
-std::filesystem::path sibling(const wchar_t* name) {
-    wchar_t path[32768]{};const DWORD count=GetModuleFileNameW(g_module,path,32768);
-    return std::filesystem::path(std::wstring(path,count)).parent_path()/name;
-}
-void publish_factor() {
-    auto& s=*g_state;
-    g_kilroy_factor.store(s.ready.load()&&s.valid&&s.enabled?s.factor:1.0f,std::memory_order_release);
-}
-void load_hotkeys(){
-    auto& s=*g_state;const auto defaults=kilroy::default_bindings();kilroy::Bindings bindings{};
-    const wchar_t* names[]={L"Decrease",L"Increase",L"Reload",L"Toggle"};bool valid=true;
-    for(size_t i=0;i<bindings.size();++i){
-        wchar_t value[128]{};const DWORD n=GetPrivateProfileStringW(L"Hotkeys",names[i],defaults[i].label.c_str(),value,128,s.ini.c_str());
-        if(n>=127||!kilroy::parse_hotkey(value,bindings[i])){valid=false;log("HOTKEY CONFIG ERROR: invalid binding for action %zu. Correct [Hotkeys] and restart, or reload with the previous valid reload key.",i);}
-    }
-    if(!kilroy::unique_bindings(bindings)){valid=false;log("HOTKEY CONFIG ERROR: duplicate key combinations. Give each enabled action a unique binding.");}
-    s.keys_enabled=GetPrivateProfileIntW(L"Hotkeys",L"Enabled",1,s.ini.c_str())!=0;
-    // On a bad reload retain the previously valid bindings so the old Reload
-    // key can recover. A bad initial config disables input until corrected.
-    if(valid){s.keys=std::move(bindings);s.keys_valid=true;}else if(s.key_revision==0)s.keys_valid=false;
-    if(!valid)log(s.keys_valid?"HOTKEY UPDATE REJECTED: previous valid bindings retained.":"HOTKEYS OFF: fix the INI and restart. Wind strength still follows [Wind].");
-    ++s.key_revision;s.hud.bindings(s.keys,s.keys_enabled&&s.keys_valid);
-    for(size_t i=0;i<s.keys.size();++i){char value[128]{};WideCharToMultiByte(CP_UTF8,0,s.keys[i].label.c_str(),-1,value,128,nullptr,nullptr);log("HOTKEY action=%zu binding=%s enabled=%d",i,value,s.keys_enabled&&s.keys_valid);}
-}
-void load_config() {
-    auto& s=*g_state;char text[512]{};wchar_t wide[128]{};
-    GetPrivateProfileStringW(L"Wind",L"Multiplier",L"0.10",wide,128,s.ini.c_str());
-    WideCharToMultiByte(CP_UTF8,0,wide,-1,text,sizeof text,nullptr,nullptr);
-    s.valid=kilroy::parse_factor(text,s.factor);
-    s.enabled=GetPrivateProfileIntW(L"Wind",L"Enabled",1,s.ini.c_str())!=0;
-    s.hud_enabled=GetPrivateProfileIntW(L"HUD",L"Enabled",1,s.ini.c_str())!=0;
-    s.startup_banner=GetPrivateProfileIntW(L"HUD",L"StartupBanner",1,s.ini.c_str())!=0;
-    load_hotkeys();
-    s.dirty=false;publish_factor();
-    log("CONFIG enabled=%d multiplier=%.3f valid=%d HUD=%d",s.enabled,s.factor,s.valid,s.hud_enabled);
-    if(!s.valid)log("OFF: Multiplier must be a finite number from 0 to 1. Native factor 1 is retained.");
-}
-void save_config() {
-    auto& s=*g_state;wchar_t factor[24];
-    const int percent=static_cast<int>(std::lround(s.factor*100.0f));
-    swprintf_s(factor,L"%d.%02d",percent/100,percent%100);
-    const bool ok=WritePrivateProfileStringW(L"Wind",L"Multiplier",factor,s.ini.c_str())&&
-        WritePrivateProfileStringW(L"Wind",L"Enabled",s.enabled?L"1":L"0",s.ini.c_str());
-    s.dirty=false;if(!ok)log("WARNING: settings could not be saved (Windows error %lu)",GetLastError());
+void publish_factor(){if(!g_state || !g_state->ready||!g_state->cfg.valid)g_kilroy_factor.store(1);}
+void load_config(){
+    auto& s=*g_state;auto cfg=read_settings(s.ini);
+    if(!cfg.bindingsOK && s.keysLoaded){cfg.keys=s.cfg.keys;cfg.pads=s.cfg.pads;cfg.keysOn=s.cfg.keysOn;}
+    else if(cfg.bindingsOK)s.keysLoaded=true;
+    s.front={};s.cfg=cfg;s.diag.minimum=cfg.level;s.dirty=false;s.reportPending=true;s.panel=false;s.providerSeen=false;
+    s.hud.bindings(hud_bindings(cfg.keys,cfg.pads,s.controllerHints),cfg.keysOn&&(cfg.bindingsOK||s.keysLoaded));
+    event(cfg.valid?Level::Info:Level::Warning,"CONFIG",cfg.valid?"KDW-I101":"KDW-W101",
+        std::string(cfg.valid?"loaded":"invalid configuration; using native until corrected")+" schema="+(cfg.legacy?"legacy":"2")+" mode="+mode_name(cfg.wind.mode));
+    if(!cfg.bindingsOK)event(Level::Warning,"INPUT","KDW-W102",s.keysLoaded?"key conflict; keeping previous valid bindings":"invalid keys; input disabled, correct INI and restart");
+    publish_factor();
 }
 bool checked_site(std::uint32_t id, cdal_kind kind) {
     cdal_entry_info info{};info.struct_size=sizeof info;
@@ -92,6 +92,7 @@ bool checked_site(std::uint32_t id, cdal_kind kind) {
 }
 void install_wind() {
     auto& s=*g_state;
+    s.startupIssue=WindIssue::Database;
     cdal::Options options;options.allow_scan=false;
     if(!cdal::init(options)){s.feature.off("CDAL initialization failed");log("OFF: CDAL: %s",cdal::last_error().c_str());return;}
     log("CDAL runtime=%s database=%s matched=%d",cdal_library_version(),cdal::build().c_str(),cdal_build_matched());
@@ -104,6 +105,7 @@ void install_wind() {
        !checked_site(ids::Weather::DustClampedInput,CDAL_KIND_CODE)||!checked_site(ids::Weather::DustSecondPathMaximum,CDAL_KIND_CODE)){
         fail("Exact CDAL database with resolved/verified code sites is required; no guessed addresses used.");return;
     }
+    s.startupIssue=WindIssue::Filter;
     bool first_changed=false,second_changed=false,entry_changed=false;
     const auto getter=cdal::address(ids::Weather::GetDustIntensity);
     const auto base_address=cdal::address(ids::Weather::DustClampedInput);
@@ -118,7 +120,7 @@ void install_wind() {
        !(getter<base_address&&base_address<second_address&&second_address-getter<256)){
         fail("Instruction contract changed or unreadable. Update CDAL/mod; no wind hooks installed. "+reason);return;
     }
-    if(first_changed||second_changed||entry_changed){fail("A wind hook/patch already occupies the requested sites. Disable other wind mods first.");return;}
+    if(first_changed||second_changed||entry_changed){s.startupIssue=WindIssue::Conflict;fail("A wind hook/patch already occupies the requested sites. Disable other wind mods first.");return;}
     const cdal::hooks::Options hook_options{kOwner,0};
     const auto native_options=hook_options.c();cdal_hook_handle handle=0;
     // Use CDAL's public C ABI so it publishes the assembly's next-slot BEFORE
@@ -126,6 +128,7 @@ void install_wind() {
     if(cdal_hook_function_id(ids::Weather::GetDustIntensity,reinterpret_cast<void*>(&KilroyWindThunk),
         &g_kilroy_next,&native_options,&handle)!=CDAL_OK){fail("Getter hook failed: "+cdal::last_error());return;}
     s.getter_hook=cdal::hooks::Handle(handle);
+    s.startupIssue=WindIssue::None;
     s.ready.store(true);publish_factor();s.feature.on();
     log("READY: register-preserving wind result filter installed; effective factor=%.3f. Bindings are listed in HOTKEY lines.",g_kilroy_factor.load());
 }
@@ -141,53 +144,181 @@ unsigned held_modifiers(){
     if((GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)result|=8;
     return result;
 }
-void report() {
-    const auto sample=kilroy::unpack_pair(g_kilroy_sample.load());
-    log("LIVE factor=%.3f calls=%llu native=%.6g scaled=%.6g",g_kilroy_factor.load(),g_kilroy_hits.load(),sample[0],sample[1]);
+
+void support_report(){
+    auto& s=*g_state;const auto& c=s.cfg;const auto issues=s.diag.issues();
+    std::ostringstream json,plain;
+    const auto add=[&](const char* k,const std::string& v){json<<"  "<<json_string(k)<<": "<<json_string(v)<<",\n";plain<<k<<": "<<v<<"\n";};
+    json<<"{\n";add("mod",kOwner);add("version",KILROY_VERSION);add("build",KILROY_BUILD_STRING);
+    add("identifier","atmosphere-" KILROY_VERSION "-b" KILROY_BUILD_STRING);add("session",s.session);
+    add("game_file_version",s.gameVersion);add("cdal",s.cdalVersion);add("cdal_database",s.database);
+    add("cdal_api",std::to_string(s.cdalApi));add("cdal_supported","0.9.1 / 0.9.2 (API 10)");
+    add("wind_blocker",issue_name(s.display.issue));
+    add("hook",s.hookStatus);add("health",s.healthStatus);add("weather",weather_name(s.display.field.kind));
+    add("field_status",field_status_name(s.display.field.status));add("field_mask",mask_text(s.display.field));
+    add("weather_override_count",s.display.field.status==FieldStatus::Live && s.observation.hasController?std::to_string(s.observation.overrides):"unavailable");
+    add("pace",c.wind.curve.pace==2?"cinematic":c.wind.curve.pace==1?"steady":"classic");
+    add("override_policy",c.wind.curve.cooperate?"yield":"keep scaling");
+    add("override_bypass",s.display.yielding?"active":"inactive");
+    add("target_percent",std::to_string(s.display.target));
+    add("mode",mode_name(c.wind.mode));add("choice",c.automatic?"Auto":"explicit");add("schema",c.legacy?"legacy":"2");
+    add("config",c.valid?"valid":"invalid, native");add("hud",!c.hud?"disabled":(s.hudOK?"initialized":"unavailable"));
+    add("scope","Shared environmental wind/dust getter. Gameplay consumers and achievements unverified.");
+    add("manual_percent",std::to_string(std::lround(100*c.wind.manual)));add("calm_percent",std::to_string(std::lround(100*c.wind.calm)));
+    add("session_adjustment_steps",std::to_string(s.adjustments));add("native_calls",std::to_string(g_kilroy_hits.load()));
+    add("effective_percent",std::to_string(std::lround(100*g_kilroy_factor.load())));
+    json<<"  \"recent_issue_codes\": [";plain<<"Recent issue codes:";
+    bool first=true;for(const auto& i:issues){if(!first)json<<", ";first=false;json<<json_string(i);plain<<" "<<i;}
+    json<<"]\n}\n";plain<<"\n"; 
+    const bool t=atomic_report(s.dir/L"KilroyDynamicWind-report.txt",plain.str());
+    const bool j=atomic_report(s.dir/L"KilroyDynamicWind-report.json",json.str());
+    s.reportPending=false;if(!t||!j)s.diag.write(Level::Warning,"REPORT","KDW-W501","cannot replace report; check folder permissions");
 }
-DWORD WINAPI start(LPVOID) {
-    try {
-        g_state=new State;auto& s=*g_state;s.ini=sibling(L"KilroyDynamicWind.ini");s.log=sibling(L"KilroyDynamicWind.log");
-        HMODULE pinned=nullptr;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&start),&pinned);
-        log("START Kilroy's Dynamic Wind %s build %s. Waiting 20 seconds for game startup.",KILROY_VERSION,KILROY_BUILD_STRING);
-        load_config();Sleep(20000);install_wind();
-        const bool hud_ok=s.hud.init(g_module,[](const char* message){log("%s",message);});if(!hud_ok)log("HUD unavailable: Windows error %lu",GetLastError());
-        kilroy::KeyRepeat less,more,reload,toggle;ULONGLONG next_report=GetTickCount64()+10000;
-        bool welcomed=false;ULONGLONG focus_since=0;
+void sample_health(){
+    auto& s=*g_state;const auto hits=g_kilroy_hits.load();
+    if(hits==s.lastHits)return; // Pauses and menus do not prove a fault.
+    s.lastHits=hits;auto pair=unpack_pair(g_kilroy_sample.load());
+    bool ok=std::isfinite(pair[0])&&std::isfinite(pair[1])&&pair[0]>=0&&pair[1]>=0&&pair[1]<=pair[0]+0.0001f;
+    if(ok){s.invalid=0;s.healthy=std::min(s.healthy+1,3u);}
+    else{s.healthy=0;s.invalid=std::min(s.invalid+1,3u);}
+    if(s.invalid==3 && !s.degraded){s.degraded=true;s.healthStatus="suspended: invalid samples";event(Level::Warning,"HEALTH","KDW-W204","three invalid active samples; using native");}
+    if(s.healthy==3 && s.degraded){s.degraded=false;event(Level::Info,"HEALTH","KDW-I205","three valid active samples; processing resumed");s.reportPending=true;}
+    if(ok&&!s.degraded&&s.healthStatus!="receiving valid samples"){s.healthStatus="receiving valid samples";s.reportPending=true;}
+}
+void tick_engine(uint64_t now,const WeatherSample& w){
+    auto& s=*g_state; auto& c=s.cfg;
+    const auto field=field_state(w,now);
+    if(observe_weather(c,s.providerSeen,field.kind)){
+        s.reportPending=true;
+        event(Level::Info,"MODE","KDW-I402","Auto selected Adaptive from a valid field weather mask");
+    }
+    const bool operational=s.ready && c.valid && !s.degraded && s.menuEnabled;
+    const auto command=s.front.resolve(c.wind,operational,w,now);
+    const double dt=s.lastTick?double(now-s.lastTick)/1000.0:0.0;
+    const float applied=advance(g_kilroy_factor.load(),command,dt,c.wind.mode==Mode::Adaptive?c.wind.curve.pace:0);
+    g_kilroy_factor.store(applied,std::memory_order_release);
+    auto view=wind_display(c.wind,field,command,applied,operational,c.automatic);
+    view.issue=!s.ready?s.startupIssue:!c.valid?WindIssue::Settings:s.degraded?WindIssue::Health:
+               !s.menuEnabled?WindIssue::Disabled:WindIssue::None;
+    view.yielding=operational && yielding(c.wind,w,now);
+    view.transition=s.front.pending!=s.front.current;
+    feed.update(now,view,w,command,applied);
+    s.observation=w;
+    if(!s.lastTick || view.issue!=s.display.issue || !(field==s.display.field) || view.yielding!=s.display.yielding ||
+        view.transition!=s.display.transition || (view.actual==view.target && s.display.actual!=view.actual)){
+        event(Level::Info,"WEATHER","KDW-I401",weather_event(view));
+        s.reportPending=true;
+    }
+    s.lastTick=now;
+    s.display=view;
+}
+DWORD WINAPI start(LPVOID){
+    try{
+        g_state=new State(sibling(L"KilroyDynamicWind.ini").parent_path());auto& s=*g_state;
+        HMODULE pinned=nullptr;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&start),&pinned))return 0;
+        FILETIME ft{};GetSystemTimeAsFileTime(&ft);s.session=std::to_string((uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime);
+        s.gameVersion=game_version();
+        event(Level::Info,"BOOT","KDW-I001",std::string(kOwner)+" " KILROY_VERSION " build " KILROY_BUILD_STRING " session="+s.session+" game="+s.gameVersion);
+        load_config();Sleep(20000);
+        // A missing or ABI-incompatible dependency leaves the ASI in UI/diagnostic-only mode.
+        // Keep the verified runtime loaded for the full lifetime of the wind filter.
+        const auto cdalModule=LoadLibraryExW(sibling(L"cdal.dll").c_str(),nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        const auto runtime=inspect_runtime(cdalModule);
+        s.cdalVersion=runtime.version;s.cdalApi=runtime.api;s.startupIssue=runtime.issue;
+        if(runtime.issue==WindIssue::None){
+            install_wind();
+            s.database=cdal::build();
+            if(s.database.empty())s.database="unavailable";
+        }else log("OFF: %s. Need CDAL 0.9.1 or 0.9.2 with API 10. Found %s, API %u",
+            issue_name(runtime.issue),runtime.version.c_str(),runtime.api);
+        s.hudOK=s.hud.init(g_module,[](const char* line){log("%s",line);});
+        if(!s.hudOK)event(Level::Warning,"HUD","KDW-W303","overlay initialization failed; INI controls remain available");
+        event(Level::Info,"BOOT","KDW-I004",s.ready?"wind filter ready":"native fallback active");
+        WindMenu menu;
+        menu.game_directory(s.ini.parent_path());
+        menu.sync(s.cfg,s.providerSeen);
+        std::array<KeyRepeat,ActionCount> keys{};
+        uint64_t healthAt=0,reportAt=0,lastReport=0,focusedSince=0;bool welcomed=false;
+        std::array<bool,256> held{};
         for(;;){
             MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-            const auto now=GetTickCount64();const HWND game=foreground_game();const bool focus=game!=nullptr;
-            if(!focus)focus_since=0;else if(!focus_since)focus_since=now;
-            bool changed=false;
-            const auto modifiers=held_modifiers();
-            const auto pressed=[&](kilroy::Action action){const auto& key=s.keys[action];return kilroy::chord_active(key,key.key&&(GetAsyncKeyState(key.key)&0x8000)!=0,modifiers,focus,s.keys_enabled&&s.keys_valid);};
-            const bool down=less.press(pressed(kilroy::Less),now,true),up=more.press(pressed(kilroy::More),now,true);
-            if(s.ready.load()&&(down!=up)){
-                s.factor=kilroy::step_factor(s.factor,up?1:-1);s.enabled=true;s.valid=true;changed=true;
+            const auto now=GetTickCount64();HWND game=foreground_game();const auto w=mailbox().get();
+            if(menu.connect(now))event(Level::Info,"MENU","KDW-I601",menu.icons_ready() ?
+                "registered with Crimson Mod Menu; slider icons attached" : "registered with Crimson Mod Menu; using text sliders");
+            const bool enabled=menu.enabled(now);
+            if(enabled!=s.menuEnabled){s.menuEnabled=enabled;s.panel=false;s.hud.dismiss();s.reportPending=true;}
+            if(!game){focusedSince=0;if(s.panel){s.panel=false;s.hud.dismiss();}}
+            else if(!focusedSince)focusedSince=now;
+            const auto mods=held_modifiers();
+            std::array<bool,ActionCount> pressed{};
+            // Chords with the same primary key are latched until primary release.
+            // Releasing Shift before F10 must not open the panel after cycling.
+            std::array<bool,256> physical{};
+            for(const auto& key:s.cfg.keys)if(key.key)physical[key.key]=(GetAsyncKeyState(key.key)&0x8000)!=0;
+            const auto padEvents=menu.take_pad_events();
+            bool allowed=game && s.menuEnabled && !menu.menu_open() && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded) && !(fresh(w,now)&&!w.safe);
+            GUITHREADINFO gui{sizeof(gui)};
+            if(game && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
+                if(gui.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE))allowed=false;
+                if(gui.hwndFocus){wchar_t cls[64]{};GetClassNameW(gui.hwndFocus,cls,64);
+                    if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))allowed=false;}
             }
-            if(toggle.press(pressed(kilroy::Toggle),now)&&s.ready.load()){s.enabled=!s.enabled;changed=true;}
-            if(reload.press(pressed(kilroy::Reload),now)){load_config();changed=true;less={};more={};toggle={};}
-            if(changed){
-                publish_factor();s.changed=now;s.dirty=s.valid;
-                log("ADJUST enabled=%d configured=%.2f effective=%.2f",s.enabled,s.factor,g_kilroy_factor.load());
+            for(size_t i=0;i<keys.size();++i){const auto& k=s.cfg.keys[i];
+                bool on=chord_active(k,physical[k.key],mods,allowed,true);
+                pressed[i]=keys[i].press(on&&(!held[k.key]||keys[i].was),now,i==Less||i==More) ||
+                           (allowed && (padEvents & (1u<<i)));}
+            held=physical;
+            if(std::any_of(pressed.begin(),pressed.end(),[](bool active){return active;}) &&
+               s.controllerHints!=(padEvents!=0)){
+                s.controllerHints=padEvents!=0;
+                s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
             }
-            if((changed||less.was||more.was)&&s.hud_enabled&&hud_ok){
-                s.hud.show(s.enabled?s.factor:1.0f,s.enabled,s.ready.load()&&s.valid,now);
-                welcomed=true;
-            }else if(!welcomed&&focus_since&&now-focus_since>=600&&s.hud_enabled&&hud_ok){
-                welcomed=true;
-                if(s.startup_banner)s.hud.welcome(g_kilroy_factor.load(),s.enabled,s.ready.load()&&s.valid,now);
+            bool change=false,show=false;
+            if(pressed[Reload]){load_config();keys={};s.hud.dismiss();show=true;}
+            else if(pressed[Panel]&&s.cfg.hud){s.panel=!s.panel;if(!s.panel)s.hud.dismiss();show=s.panel;}
+            else if(s.cfg.valid){
+                auto& c=s.cfg;
+                if(pressed[Defaults]){c.wind=recommended().wind;c.automatic=true;s.providerSeen=false;change=true;}
+                else if(pressed[Cycle]){select_mode(c,next_mode(c.wind.mode));change=true;}
+                else if(pressed[Toggle]){compare_native(c,s.providerSeen);change=true;}
+                else if(pressed[Less]!=pressed[More] && s.ready){
+                    auto prev=c.wind;adjust(c.wind,pressed[More]?1:-1);
+                    change=prev.mode!=c.wind.mode||prev.manual!=c.wind.manual||prev.calm!=c.wind.calm;
+                    if(change){++s.adjustments;c.automatic=false;}show=true;
+                }
             }
-            if(s.dirty&&now-s.changed>500&&!less.was&&!more.was)save_config();
-            if(s.hud_enabled&&hud_ok)s.hud.tick(game,now);else s.hud.hide();
-            if(now>=next_report){report();next_report=now+60000;}
-            Sleep(16);
+            if(menu.sync(s.cfg,s.providerSeen)){
+                change=true;
+                if(menu.shortcuts_changed()){
+                    keys={}; s.keysLoaded=true;
+                    s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
+                }
+                event(Level::Info,"MENU","KDW-I602","applied F5 settings");
+            }
+            menu.refresh(now);
+            if(change){s.front={};s.changed=now;s.dirty=true;s.saveAttempts=0;s.reportPending=true;show=true;
+                if(pressed[Cycle]||pressed[Toggle]||pressed[Defaults])event(Level::Info,"MODE","KDW-I403",mode_name(s.cfg.wind.mode));}
+            if(now>=healthAt){sample_health();healthAt=now+500;}
+            tick_engine(now,w);
+            if(s.cfg.hud&&s.hudOK)s.hud.presentation(s.display,s.panel);
+            if(show||s.panel||keys[Less].was||keys[More].was){
+                if(s.cfg.hud&&s.hudOK){s.hud.show(now);welcomed=true;}
+            }else if(!welcomed&&focusedSince&&now-focusedSince>=600){
+                welcomed=true;if(s.cfg.welcome&&s.cfg.hud&&s.hudOK){s.hud.welcome(now);}
+            }
+            if(s.dirty && now-s.changed>=(s.saveAttempts?10000:600) && !keys[Less].was&&!keys[More].was){
+                if(persist_settings(s.ini,s.cfg)){s.dirty=false;s.cfg.legacy=false;event(Level::Info,"CONFIG","KDW-I103",std::string("saved mode=")+mode_name(s.cfg.wind.mode)+" steps="+std::to_string(s.adjustments));}
+                else {s.changed=now;++s.saveAttempts;if(s.saveAttempts==1)event(Level::Warning,"CONFIG","KDW-W104","atomic save failed; original retained; retry in ten seconds");}
+            }
+            if(s.menuEnabled&&s.cfg.hud&&s.hudOK)s.hud.tick(game,now);else s.hud.hide();
+            if(now>=reportAt){event(Level::Debug,"HEALTH","KDW-D206",s.healthStatus+" calls="+std::to_string(g_kilroy_hits.load()));
+                event(Level::Trace,"ENGINE","KDW-T404","effective factor="+std::to_string(g_kilroy_factor.load()));reportAt=now+60000;s.reportPending=true;}
+            if(s.reportPending && (!lastReport||now-lastReport>=2500)){support_report();lastReport=now;}
+            Sleep(game?16:100);
         }
-    }catch(const std::exception& error){
-        if(g_state){g_kilroy_factor.store(1.0f);g_state->ready.store(false);g_state->hud.hide();}
-        log("OFF: worker exception: %s",error.what());
-    }catch(...){if(g_state){g_kilroy_factor.store(1.0f);g_state->ready.store(false);}log("OFF: unexpected worker failure");}
+    }catch(...){g_kilroy_factor.store(1);if(g_state){g_state->ready=false;g_state->hud.hide();event(Level::Critical,"BOOT","KDW-C001","worker stopped; native fallback");}}
     return 0;
 }
 bool in_game_process() {
@@ -204,4 +335,15 @@ BOOL WINAPI DllMain(HINSTANCE module,DWORD reason,LPVOID) {
         if(HANDLE thread=CreateThread(nullptr,0,start,nullptr,0,nullptr))CloseHandle(thread);
     }
     return TRUE;
+}
+extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV1(unsigned mask,unsigned state) noexcept {
+    try{mailbox().put({GetTickCount64(),state==1?mask:0,state!=0});}catch(...){}
+}
+
+extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV2(unsigned mask,unsigned state,unsigned controller,unsigned overrides) noexcept {
+    try{const bool known=state==1 && controller==1;
+        mailbox().put({GetTickCount64(),state==1?mask:0,state!=0,known,known?overrides:0});}catch(...){}
+}
+extern "C" __declspec(dllexport) int __cdecl KilroyReadWindV1(KilroyWindV1* out,uint32_t bytes) noexcept {
+    return feed.read(out,bytes,GetTickCount64());
 }
