@@ -1,3 +1,9 @@
+# Build 046 validation
+
+The public build retains the wind logic tested in Build 045. The x64 offline checks cover 108 held adjustments, six sampling rates, simultaneous quiet and active wind readings, controller handoffs and a sustained increase in native wind. The test also checks that a lull can reach zero and a storm can pass through at full strength.
+
+In a synthetic replay at 16 ms intervals, the displayed Adaptive multiplier went from 65% to 100% in 272 ms after a direct edit. The same replay with the previous weather response took 3408 ms. These numbers describe the filter in the test, not rendering latency.
+
 # Build 044 validation
 
 The player binaries use the same wind, input, recovery and HUD implementation as Build 043. Release metadata changed in the version header and Windows version resource.

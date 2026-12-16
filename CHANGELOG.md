@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.40 | Build 046
+
+- Adaptive Calm responds faster when you adjust it with F7/F8, a mapped controller button or the F5 slider. Automatic weather changes keep their usual pace.
+- Sudden gusts ease in during sunny, cloudy and foggy weather. Sustained wind can still reach full strength. If you use Gust Guard, your chosen setting takes precedence.
+- Added a short local log of wind readings after Adaptive adjustments to help diagnose delayed gusts.
+
 ## 1.8.38 · Build 044
 
 ### Since the Living HUD release on Nexus
