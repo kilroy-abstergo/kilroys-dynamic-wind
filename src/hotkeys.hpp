@@ -71,7 +71,7 @@ inline bool normalize_pad(std::string_view text,std::string& result) {
     }
     return true;
 }
-inline Bindings default_bindings(){return {{{VK_F7,0,L"F7"},{VK_F8,0,L"F8"},{VK_F9,0,L"F9"},
+inline Bindings default_bindings(){return {{{VK_F7,0,L"F7"},{VK_F8,0,L"F8"},{},
     {VK_F10,Control,L"Ctrl+F10"},{VK_F10,0,L"F10"},{VK_F10,Shift,L"Shift+F10"},
     {VK_F10,Control|Shift,L"Ctrl+Shift+F10"}}};}
 inline bool parse_hotkey(std::wstring_view input,Hotkey& output){
@@ -82,14 +82,18 @@ inline bool parse_hotkey(std::wstring_view input,Hotkey& output){
     for(;;){
         const auto plus=value.find(L'+',from);const auto part=value.substr(from,plus==std::wstring::npos?plus:plus-from);
         if(part.empty())return false;
-        unsigned modifier=part==L"CTRL"||part==L"CONTROL"?Control:part==L"ALT"?Alt:part==L"SHIFT"?Shift:0;
+        unsigned modifier=0;
+        if(part==L"CTRL" || part==L"CONTROL")modifier=Control;
+        else if(part==L"ALT")modifier=Alt;
+        else if(part==L"SHIFT")modifier=Shift;
         if(modifier){if(parsed.key||(parsed.modifiers&modifier))return false;parsed.modifiers|=modifier;}
         else {
             if(parsed.key||plus!=std::wstring::npos)return false;
             if(part.size()==1&&((part[0]>=L'A'&&part[0]<=L'Z')||(part[0]>=L'0'&&part[0]<=L'9')))parsed.key=part[0];
             else if(part[0]==L'F'&&part.size()>=2&&part.size()<=3){
                 int n=0;for(size_t i=1;i<part.size();++i){if(part[i]<L'0'||part[i]>L'9')return false;n=n*10+part[i]-L'0';}
-                if(n<1||n>24)return false;parsed.key=VK_F1+n-1;
+                if(n<1||n>24)return false;
+                parsed.key=VK_F1+n-1;
             }else {
                 const std::pair<const wchar_t*,int> names[]={{L"HOME",VK_HOME},{L"END",VK_END},{L"INSERT",VK_INSERT},{L"DELETE",VK_DELETE},{L"PAGEUP",VK_PRIOR},{L"PAGEDOWN",VK_NEXT},{L"UP",VK_UP},{L"DOWN",VK_DOWN},{L"LEFT",VK_LEFT},{L"RIGHT",VK_RIGHT}};
                 for(const auto& name:names)if(part==name.first){parsed.key=name.second;break;}
@@ -101,11 +105,15 @@ inline bool parse_hotkey(std::wstring_view input,Hotkey& output){
             if(parsed.modifiers&Shift)parsed.label+=L"Shift+";
             parsed.label+=part;
         }
-        if(plus==std::wstring::npos)break;from=plus+1;
+        if(plus==std::wstring::npos)break;
+        from=plus+1;
     }
     if(!parsed.key)return false;
     if((parsed.key==VK_F4&&(parsed.modifiers&Alt))||(parsed.key==VK_DELETE&&(parsed.modifiers&(Control|Alt))==(Control|Alt)))return false;
     output=std::move(parsed);return true;
+}
+inline bool retired_reload(const Hotkey& binding) noexcept {
+    return binding.key==VK_F9 && !binding.modifiers;
 }
 inline bool unique_bindings(const Bindings& bindings){
     for(size_t i=0;i<bindings.size();++i)for(size_t j=i+1;j<bindings.size();++j)

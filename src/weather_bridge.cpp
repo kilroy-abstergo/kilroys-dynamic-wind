@@ -1,44 +1,205 @@
 #include <windows.h>
 #include <bsx/world.h>
+#include <cmath>
+#include <mutex>
+#include <limits>
 #include "weather_snapshot.hpp"
 #include "version.h"
 namespace {
 const bsx_interface* host=nullptr;
+using kilroy::Gate;
+using Publish4=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate);
+using Probe=Gate (__cdecl*)(kilroy::SwitchStability*,ULONGLONG,ULONGLONG,kilroy::SwitchReading*);
 using Publish2=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned);
+using Publish3=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG);
 using Publish=void (__cdecl*)(unsigned,unsigned);
-ULONGLONG last=0;
-bool readyEvent=false, entered=false;
+// FRAME and WORLD_READY run on the game thread. Unsubscribe drains other
+// threads but a recursive callback can complete after its successor.
+ULONGLONG last=0,epoch=0;
+bool hasFrame=false,entered=false;
+// LOAD_REQUEST and MOVIE may be on other threads. Never capture borrowed payloads.
+kilroy::SwitchGuard signals;
+std::mutex signalsLock;
+kilroy::SwitchStability stable; // FRAME thread only
+constexpr uint32_t watches[]={BSX_EVENT_SAVE_LOAD,BSX_EVENT_TITLE_SCREEN,BSX_EVENT_LOAD_REQUEST,
+                              BSX_EVENT_MOVIE,BSX_EVENT_MOVIE_AFTER};
+unsigned subscribed=0;
+void signal(uint32_t event,const void* payload,void*){
+    std::lock_guard<std::mutex> lock(signalsLock);
+    switch(event){
+    case BSX_EVENT_SAVE_LOAD:{
+        auto data=static_cast<const bsx_save_load_event*>(payload);
+        if(!data || data->struct_size<sizeof(*data) || !(data->flags&BSX_EVENT_FLAG_REPLAYED))signals.reset();
+        break;
+    }
+    case BSX_EVENT_LOAD_REQUEST:{
+        auto r=static_cast<const bsx_load_request_event*>(payload);
+        signals.request(r && r->struct_size>=sizeof(*r) && r->requested_stage!=2 && r->requested_stage!=255);
+        break;
+    }
+    case BSX_EVENT_MOVIE:case BSX_EVENT_MOVIE_AFTER:signals.movie(event==BSX_EVENT_MOVIE);break;
+    default:signals.reset();break;
+    }
+}
+void unwatch(){
+    while(subscribed)host->unsubscribe(host->self,watches[--subscribed],signal);
+}
+void reset_reader(){
+    {std::lock_guard<std::mutex> lock(signalsLock);signals.reset();}
+    stable={};
+    ++epoch;host=nullptr;entered=false;hasFrame=false;last=0;
+}
+struct Observation {
+    kilroy::FieldReading field{0,2};
+    bool known=false;
+    unsigned overrides=0;
+    float cover=-1.f;
+    ULONGLONG captured=0;
+    const bsx_world_service_v1* provider=nullptr; // borrowed for this FRAME only
+};
+Observation observe(bool withController,ULONGLONG token){
+    // V1 and V2 timestamp on receipt. Never renew a sample that expired
+    // inside the service or mix a field with a different provider's count.
+    const auto start=GetTickCount64();
+    auto current=[&]{return token==epoch && GetTickCount64()-start<=1500;};
+    auto service=[](){return static_cast<const bsx_world_service_v1*>(host->get_service(BSX_WORLD_SERVICE_V1));};
+    const auto* world=service();
+    if(!world || !current())return {};
+    auto retained=[&]{return current() && service()==world && current();};
+    Observation sample;
+    sample.captured=start;sample.provider=world;
+    sample.field=kilroy::observe_world(world);
+    // A confirmed stop carries no weather or controller data to combine.
+    // Keep it even if the provider retires as the getter returns, but never
+    // allow an expired or superseded frame to stop a newer session.
+    if(sample.field.state==0){
+        if(sample.field.gate==Gate::NotReady && withController){
+            // Provider retirement during a failed read must not invite recovery.
+            try{if(!retained())sample.field.gate=Gate::Loading;}
+            catch(...){sample.field.gate=Gate::Loading;}
+        }
+        return current()?sample:Observation{};
+    }
+    if(sample.field.state==2 || !retained())return {};
+    if(withController && sample.field.state==1 && world->snapshot_weather){
+        bsx_world_weather_v1 controller{};controller.struct_size=sizeof(controller);
+        // A provider may populate only the common prefix without shortening
+        // struct_size. Distinguish an untouched tail from explicit zero cover.
+        controller.cloudiness=-1.f;
+        // A prefix-only reply can advertise the controller yet leave its
+        // count untouched. Only an explicit zero may admit dry tracking.
+        constexpr auto untouched=(std::numeric_limits<decltype(controller.override_count)>::max)();
+        controller.override_count=untouched;
+        char error[128]{};
+        const auto status=world->snapshot_weather(world->context,&controller,error,sizeof(error));
+        if(status!=BSX_OK && kilroy::world_not_ready(error) && current())return {{0,0,Gate::Loading}};
+        if(!retained())return {};
+        sample.known=status==BSX_OK &&
+            (!controller.struct_size || controller.struct_size>=offsetof(bsx_world_weather_v1,override_count)+sizeof(controller.override_count)) &&
+            controller.has_weather_ctrl && controller.override_count!=untouched;
+        if(sample.known)sample.overrides=controller.override_count;
+        // V3 uses the existing controller read. An absent or truncated tail
+        // must not look like clear sky. A mask mismatch can occur mid-transition.
+        if(sample.known && controller.struct_size>=offsetof(bsx_world_weather_v1,cloudiness)+sizeof(controller.cloudiness) &&
+           (!controller.has_weather_mask || controller.weather_mask==sample.field.mask) &&
+           std::isfinite(controller.cloudiness) && controller.cloudiness>=0.f && controller.cloudiness<=1.f)
+            sample.cover=controller.cloudiness;
+    }
+    return sample;
+}
 void publish_weather(bool shuttingDown){
+    const auto token=++epoch;
     // Either plugin can be unloaded first. Hold a reference only for this call.
     HMODULE core=nullptr;
     if(!GetModuleHandleExW(0,L"KilroyDynamicWind.asi",&core))return;
     const auto publish=reinterpret_cast<Publish>(GetProcAddress(core,"KilroyPublishWorldV1"));
     const auto publish2=reinterpret_cast<Publish2>(GetProcAddress(core,"KilroyPublishWorldV2"));
-    if(publish||publish2){
-        bsx_world_weather_v1 controller{};controller.struct_size=sizeof(controller);
-        bool known=false;
-        kilroy::FieldReading reading{0,2};
+    const auto publish3=reinterpret_cast<Publish3>(GetProcAddress(core,"KilroyPublishWorldV3"));
+    const auto publish4=reinterpret_cast<Publish4>(GetProcAddress(core,"KilroyPublishWorldV4"));
+    const auto probe=reinterpret_cast<Probe>(GetProcAddress(core,"KilroySwitchSampleV1"));
+    if(publish||publish2||publish3||publish4){
+        kilroy::SwitchGuard before;
+        {std::lock_guard<std::mutex> lock(signalsLock);before=signals;}
+        Observation sample;
         if(!shuttingDown && entered){
-            const auto* world=static_cast<const bsx_world_service_v1*>(host->get_service(BSX_WORLD_SERVICE_V1));
-            reading=kilroy::observe_world(world);
-            if(reading.state==1 && world && world->snapshot_weather){
-                char error[128]{};
-                known=world->snapshot_weather(world->context,&controller,error,sizeof(error))==BSX_OK && controller.has_weather_ctrl;
+            // Do not let a C++ exception in a borrowed provider escape the
+            // FRAME callback or skip the core release. Retry at normal cadence.
+            try{sample=observe(publish4 || publish3 || publish2,token);}
+            catch(...){sample={};}
+        }
+        // A missing provider, valid cutscene or closed title/save must never
+        // be promoted to play just because a timeout has elapsed.
+        if(token==epoch && publish4){
+            const bool gap=sample.field.gate==Gate::NotReady;
+            const auto now=GetTickCount64();
+            if(gap && probe && sample.captured && now-sample.captured<=250){
+                sample.field.gate=before.qualify(subscribed==sizeof(watches)/sizeof(*watches));
+                if(sample.field.gate==Gate::Change){
+                    kilroy::SwitchReading r{};
+                    auto attempt=stable;
+                    bool same;
+                    {std::lock_guard<std::mutex> lock(signalsLock);same=before.generation==signals.generation;}
+                    Gate g=same?probe(&attempt,now,before.generation,&r):Gate::Changing;
+                    // A provider can retire while the alternate actor is sampled.
+                    // Recheck before publishing or carrying stability to the next frame.
+                    if(token==epoch){
+                        try{
+                            if(host->get_service(BSX_WORLD_SERVICE_V1)!=sample.provider){
+                                g=Gate::Loading;attempt={};
+                            }
+                        }catch(...){g=Gate::Loading;attempt={};}
+                    }
+                    if(token==epoch){
+                        if(GetTickCount64()-sample.captured>250){g=Gate::Changing;attempt={};}
+                        stable=attempt;
+                        sample.field.gate=g;
+                        if(g==Gate::Recovered || g==Gate::NoField){
+                            sample.field={r.mask,1,g};
+                            sample.known=r.known!=0;sample.overrides=r.overrides;sample.cover=r.cover;
+                        }
+                    }
+                }else stable={};
+            }else stable={};
+            if(token==epoch){
+                std::lock_guard<std::mutex> lock(signalsLock);
+                if(before.generation!=signals.generation){
+                    sample={{0,0,Gate::Changing}};stable={};
+                }else if(sample.field.state==2){
+                    // Do not manufacture a player sample, weather or a switch.
+                    // Retain V1-V3 semantics. Revoke the witness on every load.
+                    const bool watched=entered && subscribed==sizeof(watches)/sizeof(*watches);
+                    const bool armed=watched && !shuttingDown && !signals.closed && !signals.movies &&
+                        signals.readyForService;
+                    sample.field.gate=armed?Gate::ReadyGap:watched?Gate::Loading:Gate::Service;
+                }else if(!sample.field.state){
+                    signals.readyForService=false;
+                }else if(!gap && sample.field.state==1 && !signals.closed){
+                    signals.playable();
+                }
             }
         }
-        if(publish2)publish2(reading.mask,reading.state,known?1u:0u,known?controller.override_count:0);
-        else publish(reading.mask,reading.state);
+        // Dropping a superseded frame preserves a newer pause or unload.
+        if(token==epoch){
+            if(publish4)publish4(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,
+                sample.cover,sample.captured,sample.field.gate);
+            else if(publish3)publish3(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,sample.cover,sample.captured);
+            else if(publish2)publish2(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides);
+            else publish(sample.field.mask,sample.field.state);
+        }
     }
     FreeLibrary(core);
 }
 void world_ready(uint32_t,const void*,void*){
-    last=0;entered=true;
+    // WORLD_READY precedes FRAME. Repeated deliveries must not defeat the
+    // four Hz limit. No service getter runs until an actual readiness event.
+    ++epoch;entered=true;stable={};
+    std::lock_guard<std::mutex> lock(signalsLock);signals.ready();
 }
 
 void frame(uint32_t,const void*,void*){
     const auto now=GetTickCount64();
-    if(!host || (last && now-last<250))return;
-    last=now;
+    if(!host || (hasFrame && now-last<250))return;
+    hasFrame=true;last=now;
     publish_weather(false);
 }
 const bsx_plugin_info info={sizeof(bsx_plugin_info),BSX_API_VERSION,"Kilroy Wind Weather Reader",KILROY_VERSION,"Kilroy",nullptr,0,nullptr,nullptr,0,3};
@@ -47,15 +208,23 @@ extern "C" BSX_EXPORT const bsx_plugin_info* bsx_plugin_query(){return &info;}
 extern "C" BSX_EXPORT int bsx_plugin_load(const bsx_interface* api){
     if(host || !api || api->struct_size<sizeof(*api)||api->api_version<3||!api->subscribe||!api->unsubscribe||!api->get_service)return 0;
     host=api;
-    if(api->subscribe(api->self,BSX_EVENT_FRAME,frame,nullptr)!=BSX_OK){host=nullptr;return 0;}
-    readyEvent=api->subscribe(api->self,BSX_EVENT_WORLD_READY,world_ready,nullptr)==BSX_OK;
-    if(!readyEvent){api->unsubscribe(api->self,BSX_EVENT_FRAME,frame);host=nullptr;return 0;}
+    // This event is never replayed. Arm it before the recurring frame handler.
+    if(api->subscribe(api->self,BSX_EVENT_WORLD_READY,world_ready,nullptr)!=BSX_OK){reset_reader();return 0;}
+    if(api->subscribe(api->self,BSX_EVENT_FRAME,frame,nullptr)!=BSX_OK){
+        api->unsubscribe(api->self,BSX_EVENT_WORLD_READY,world_ready);
+        reset_reader();return 0;
+    }
+    for(auto id:watches){
+        if(api->subscribe(api->self,id,signal,nullptr)!=BSX_OK){unwatch();break;}
+        ++subscribed;
+    }
     return 1;
 }
 extern "C" BSX_EXPORT void bsx_plugin_unload(){
     if(!host)return;
     host->unsubscribe(host->self,BSX_EVENT_FRAME,frame);
-    if(readyEvent)host->unsubscribe(host->self,BSX_EVENT_WORLD_READY,world_ready);
+    host->unsubscribe(host->self,BSX_EVENT_WORLD_READY,world_ready);
+    unwatch();
     publish_weather(true);
-    readyEvent=false;entered=false;last=0;host=nullptr;
+    reset_reader();
 }

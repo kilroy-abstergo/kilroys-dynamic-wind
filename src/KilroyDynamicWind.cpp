@@ -13,9 +13,14 @@
 static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates before enabling them");
 #include "wind_thunk.hpp"
 #include "diagnostics.hpp"
-#include "weather_mailbox.hpp"
+#include "profile_io.hpp"
 #include "cmm_menu.hpp"
 #include "wind_api.hpp"
+#include "weather_trace.hpp"
+#include "wind_alerts.hpp"
+#include "wind_drive.hpp"
+#include "wind_input.hpp"
+#include "switch_4014.hpp"
 
 namespace ids=cdal::ids;
 namespace {
@@ -26,26 +31,50 @@ WeatherMailbox& mailbox(){static WeatherMailbox m;return m;}
 WindFeed feed;
 struct State {
     Front front;
+    WindDrive drive;
     WeatherSample observation;
+    unsigned switchCount=0;
+    Gate lastGate=Gate::Normal;
+    ReaderFiles files;
+    ReaderState reader=ReaderState::Unverified;
+    uint64_t nextFileCheck=0;
+    WeatherLogGate weatherLog;
+    WeatherTrace weatherTrace;
+    Monitor monitor;
+    bool backupFailed=false;
+    uint64_t submittedIncident=0,savedIncident=0;
     std::atomic<bool> ready{false};
     cdal::hooks::Handle getter_hook;
     cdal::Feature feature{kOwner,"Dynamic wind scaling"};
     fs::path dir,ini;
     Diagnostics diag;
     Settings cfg=recommended();
+    SettingsRevision revision;
+    const Dispatch dispatch;
+    DiskTask<ProfileRequest> profile;
+    DiskTask<ReaderCheck> fileCheck;
+    uint64_t edit=0,saveWaitAt=0;
+    bool reloadAfterSave=false,recoverySession=false;
+    ProfileNotice notice=ProfileNotice::None;
     bool panel=false,dirty=false,degraded=false,providerSeen=false,keysLoaded=false,reportPending=true;
     bool controllerHints=false;
-    uint64_t changed=0,lastTick=0,lastHits=0,adjustments=0,saveAttempts=0;
+    uint64_t saveAt=0,saveDeadline=0,readAt=0,reportRetryAt=0,lastTick=0,lastHits=0,adjustments=0,saveAttempts=0;
+    uint64_t reportSequence=0,hudRetryAt=0,lastReport=0;
+    ReportWriter reportWriter;
     unsigned invalid=0,healthy=0;
+    uint64_t lastHealthPair=0;
     std::string session,gameVersion="unknown",database="unavailable",cdalVersion="unavailable",hookStatus="pending";
     std::string healthStatus="awaiting calls";
     WindDisplay display;
     unsigned cdalApi=0;
+    WindSupport windSupport;
+    const char* missingExport="";
+    const char* bsxChecked="unknown";
     WindIssue startupIssue=WindIssue::Missing;
     bool menuEnabled=true;
     bool hudOK=false;
     Hud hud;
-    explicit State(fs::path folder):dir(std::move(folder)),ini(dir/L"KilroyDynamicWind.ini"),diag(dir/L"KilroyDynamicWind.log"){}
+    explicit State(fs::path folder,Dispatch io=Dispatch::Background):dir(std::move(folder)),ini(dir/L"KilroyDynamicWind.ini"),diag(dir/L"KilroyDynamicWind.log"),dispatch(io){}
 };
 State* g_state=nullptr;
 fs::path sibling(const wchar_t* name){
@@ -74,16 +103,210 @@ void log(const char* format,...){
     else event(Level::Info,"COMPAT","KDW-I203",msg);
 }
 void publish_factor(){if(!g_state || !g_state->ready||!g_state->cfg.valid)g_kilroy_factor.store(1);}
-void load_config(){
-    auto& s=*g_state;auto cfg=read_settings(s.ini);
-    if(!cfg.bindingsOK && s.keysLoaded){cfg.keys=s.cfg.keys;cfg.pads=s.cfg.pads;cfg.keysOn=s.cfg.keysOn;}
-    else if(cfg.bindingsOK)s.keysLoaded=true;
-    s.front={};s.cfg=cfg;s.diag.minimum=cfg.level;s.dirty=false;s.reportPending=true;s.panel=false;s.providerSeen=false;
-    s.hud.bindings(hud_bindings(cfg.keys,cfg.pads,s.controllerHints),cfg.keysOn&&(cfg.bindingsOK||s.keysLoaded));
-    event(cfg.valid?Level::Info:Level::Warning,"CONFIG",cfg.valid?"KDW-I101":"KDW-W101",
-        std::string(cfg.valid?"loaded":"invalid configuration; using native until corrected")+" schema="+(cfg.legacy?"legacy":"2")+" mode="+mode_name(cfg.wind.mode));
-    if(!cfg.bindingsOK)event(Level::Warning,"INPUT","KDW-W102",s.keysLoaded?"key conflict; keeping previous valid bindings":"invalid keys; input disabled, correct INI and restart");
+void queue_save(uint64_t now){
+    auto& s=*g_state;
+    // A real edit always takes precedence over passive shortcut repair.
+    if(s.cfg.valid)s.readAt=0;
+    // Edits during a failed write update the queued value, not the retry deadline.
+    if(s.notice==ProfileNotice::InvalidSave)s.notice=ProfileNotice::None;
+    // Coalesce taps, but a held key or repeated edits must not postpone a
+    // write forever. An I/O retry keeps its original backoff even when held.
+    ++s.edit;
+    if(!s.dirty || !s.saveDeadline)s.saveDeadline=now+2000;
+    if(!s.saveAttempts)s.saveAt=std::min(now+200,s.saveDeadline);
+    s.dirty=true;s.reportPending=true;
+}
+void flag_conflict(){
+    auto& s=*g_state;
+    s.notice=ProfileNotice::Conflict;
+    event(Level::Warning,"CONFIG","KDW-W106","INI changed externally; keeping session values until explicit reload");
+}
+// A completion advances the file revision even if the user has made more
+// edits. It may only acknowledge the exact generation that was submitted.
+bool finish_save(State& s,ProfileRequest& job,uint64_t now){
+    s.saveWaitAt=0;
+    const bool latest=job.edit==s.edit;
+    const bool explicitSave=s.reloadAfterSave;
+    s.reloadAfterSave=false;
+    s.reportPending=true;
+    if(job.issue==SaveIssue::None){
+        s.backupFailed=!job.backupOK;
+        if(!job.backupOK)event(Level::Warning,"CONFIG","KDW-W108","INI saved but recovery copy could not be updated");
+        if(explicitSave)s.nextFileCheck=0;
+        s.revision=std::move(job.disk);
+        s.cfg.legacy=false;s.saveAttempts=0;s.notice=ProfileNotice::None;
+        s.dirty=!latest;
+        if(!latest){
+            // The older revision is now safe to build on. Do not wait out
+            // the old retry after an in-flight slider or menu change.
+            s.saveAt=now;
+            if(explicitSave){s.saveDeadline=now;s.reloadAfterSave=true;}
+        }else if(explicitSave)s.panel=false;
+        event(Level::Info,"CONFIG","KDW-I103",std::string("saved mode=")+mode_name(job.settings.wind.mode)+" steps="+std::to_string(s.adjustments));
+        return latest;
+    }
+    if(job.issue==SaveIssue::Conflict){flag_conflict();return false;}
+    if(job.issue==SaveIssue::Invalid){
+        if(!latest){s.notice=ProfileNotice::None;s.saveAttempts=0;s.saveAt=now;return false;}
+        s.notice=s.cfg.bindingsOK?ProfileNotice::InvalidSave:ProfileNotice::Bindings;
+        event(Level::Warning,"CONFIG","KDW-W107","settings not written; check INI values and shortcuts");
+        return false;
+    }
+    s.notice=ProfileNotice::Retry;
+    s.saveAt=now+(s.saveAttempts==0?1000:s.saveAttempts==1?3000:10000);
+    if(s.saveAttempts++==0)event(Level::Warning,"CONFIG","KDW-W104","save failed; original retained; retry scheduled");
+    return false;
+}
+// Initial reads fail closed. A failed or superseded read cannot replace
+// the last good profile or consume an edit accepted after it started.
+bool finish_read(State& s,ProfileRequest& job,uint64_t now){
+    if(job.edit!=s.edit)return false;
+    const bool reload=job.op==ProfileOp::Reload;
+    const bool repair=job.op==ProfileOp::Recover && s.cfg.valid && !s.cfg.bindingsOK;
+    auto& cfg=job.settings;
+    auto& disk=job.disk;
+    const auto issue=job.issue;
+    if(repair && (!cfg.valid || !cfg.bindingsOK || !disk.exists)){
+        // Bad shortcuts can disable input. Keep the working wind profile
+        // while checking for a fully repaired file, never adopt partial edits.
+        s.readAt=now+10000;
+        return false;
+    }
+    s.nextFileCheck=0;s.reportPending=true;
+    if(reload)s.reportRetryAt=0;
+    // Only a clean first launch may create defaults for a missing file. A file
+    // can briefly disappear while an editor is repairing an invalid profile.
+    if(s.readAt && cfg.valid && !disk.exists && !job.recovered){
+        s.readAt=now+10000;
+        return false;
+    }
+    if(reload && (!cfg.valid || (!cfg.bindingsOK && s.keysLoaded) || ((s.revision.exists || s.recoverySession) && !disk.exists))){
+        if(!s.cfg.valid && !job.offer && s.notice==ProfileNotice::BackupAvailable)s.notice=ProfileNotice::StartupInvalid;
+        if(!s.recoverySession && !s.readAt && (!s.dirty || s.notice==ProfileNotice::None))s.notice=ProfileNotice::ReloadFailed;
+        event(Level::Warning,"CONFIG","KDW-W105","reload rejected; kept current profile and pending changes");
+        return false;
+    }
+    // Auto is a policy, not the effective mode. Once promoted, a reload of
+    // Auto cannot let an expired reader silently turn scaling back on.
+    const bool keepAdaptive=(reload || repair) && cfg.automatic && s.cfg.valid && s.cfg.automatic &&
+                            s.cfg.wind.mode==Mode::Adaptive && s.providerSeen;
+    if(keepAdaptive)cfg.wind.mode=Mode::Adaptive;
+    s.recoverySession=job.recovered;
+    const auto notice=job.recovered?ProfileNotice::Recovered:job.offer?ProfileNotice::BackupAvailable:
+                      issue==SaveIssue::Io?ProfileNotice::StartupRetry:!cfg.valid?ProfileNotice::StartupInvalid:
+                      !cfg.bindingsOK?ProfileNotice::Bindings:ProfileNotice::None;
+    const bool repeatedRead=s.readAt && s.notice==notice;
+    // Rechecking the same damaged disk profile must not close the
+    // recovery prompt or silently change the meaning of the next chord.
+    const bool keepPrompt=s.panel && !reload && repeatedRead && !cfg.valid &&
+        notice==ProfileNotice::BackupAvailable && cfg.hud && cfg.keysOn &&
+        cfg.bindingsOK && cfg.keys==s.cfg.keys;
+    s.readAt=cfg.valid && cfg.bindingsOK?0:now+10000;
+    s.notice=notice;
+    s.revision=std::move(disk);
+    s.keysLoaded=cfg.bindingsOK;
+    s.cfg=cfg;s.diag.minimum=cfg.valid?cfg.level:Level::Info;
+    s.dirty=false;s.reloadAfterSave=false;s.saveAttempts=0;s.panel=keepPrompt;s.providerSeen=keepAdaptive;
+    if(!cfg.valid)s.controllerHints=false;
+    s.hud.bindings(hud_bindings(cfg.keys,cfg.pads,s.controllerHints),cfg.keysOn&&cfg.bindingsOK);
+    if(!repeatedRead){
+        event(cfg.valid?Level::Info:Level::Warning,"CONFIG",cfg.valid?"KDW-I101":"KDW-W101",
+            std::string(cfg.valid?"loaded":issue==SaveIssue::Io?"cannot read configuration; retry scheduled":"invalid configuration; using native and retrying")+
+            " schema="+(cfg.legacy?"legacy":"2")+" mode="+mode_name(cfg.wind.mode));
+        if(cfg.valid && !cfg.bindingsOK)event(Level::Warning,"INPUT","KDW-W102","invalid keys; input disabled, correct INI or use the menu");
+    }
     publish_factor();
+    return cfg.valid;
+}
+// Read the boot profile before activation. After that every INI operation,
+// including optional reloads and automatic repair, shares one ordered background channel.
+// Deterministic time-based fixtures may opt into inline completion.
+bool request_profile(State& s,ProfileOp op,uint64_t now){
+    if(s.profile.busy())return false;
+    ProfileRequest job{op,s.edit,s.ini,{},{}};
+    job.allowRecovery=op==ProfileOp::Reload && !s.cfg.valid && s.notice==ProfileNotice::BackupAvailable;
+    if(op==ProfileOp::Save && s.recoverySession)return false;
+    if(op==ProfileOp::Save){
+        job.settings=s.cfg;
+        job.disk=s.revision;
+        s.saveDeadline=0;
+    }
+    if(op==ProfileOp::Startup || s.dispatch==Dispatch::Inline)job.execute();
+    else{
+        if(s.profile.submit(std::move(job))){
+            if(op==ProfileOp::Save)s.saveWaitAt=now+2000;
+            return false;
+        }
+        // Scheduling failed before the request could run. Use the same
+        // recovery policy as an inaccessible profile, never block the loop.
+        job.issue=SaveIssue::Io;
+        job.settings.valid=job.settings.bindingsOK=false;
+    }
+    return op==ProfileOp::Save?finish_save(s,job,now):finish_read(s,job,now);
+}
+bool load_config(uint64_t now,bool reload=false){
+    auto& s=*g_state;
+    if(reload && !s.recoverySession && s.dirty && s.notice!=ProfileNotice::Conflict && s.notice!=ProfileNotice::InvalidSave){
+        // Reload while editing is a checkpoint. A repeat while that checkpoint
+        // is pending is never confirmation to overwrite an external change.
+        s.reloadAfterSave=true;
+        s.saveAt=s.saveDeadline=now;
+        s.reportRetryAt=0;
+        return request_profile(s,ProfileOp::Save,now);
+    }
+    if(s.profile.busy())return false;
+    if(!reload && s.readAt && s.dirty){s.readAt=0;return false;}
+    return request_profile(s,reload?ProfileOp::Reload:s.readAt?ProfileOp::Recover:ProfileOp::Startup,now);
+}
+struct ProfileUpdate {bool reset=false,show=false;};
+ProfileUpdate poll_profile(State& s,WindMenu& menu,uint64_t now){
+    auto job=s.profile.poll();
+    if(!job){
+        if(s.saveWaitAt && now>=s.saveWaitAt && s.notice==ProfileNotice::None){
+            s.notice=ProfileNotice::Saving;s.reportPending=true;s.saveWaitAt=0;
+            return {false,true};
+        }
+        return {};
+    }
+    const auto prior=s.notice;
+    const bool saving=job->op==ProfileOp::Save;
+    const bool explicitAction=saving?s.reloadAfterSave:job->op==ProfileOp::Reload;
+    const bool applied=saving?finish_save(s,*job,now):finish_read(s,*job,now);
+    if(applied && explicitAction)menu.finish_reload();
+    return {applied && (!saving || explicitAction),explicitAction || (prior!=s.notice && s.notice!=ProfileNotice::None)};
+}
+bool service_save(uint64_t now,bool held){
+    auto& s=*g_state;
+    if(!s.dirty || s.recoverySession || s.profile.busy() || now<s.saveAt || (held && !s.saveAttempts && now<s.saveDeadline) ||
+       s.notice==ProfileNotice::Conflict || s.notice==ProfileNotice::InvalidSave ||
+       (s.notice==ProfileNotice::Bindings && !s.cfg.bindingsOK))return false;
+    const auto prior=s.notice;
+    request_profile(s,ProfileOp::Save,now);
+    return s.notice!=prior && s.notice!=ProfileNotice::None;
+}
+// Drain committed F5 edits before sampling shortcuts. A save followed
+// immediately by Reload must go through the same conflict guard as slider taps.
+bool consume_menu(WindMenu& menu,uint64_t now){
+    auto& s=*g_state;
+    if(!menu.sync(s.cfg,s.providerSeen))return false;
+    if(menu.shortcuts_changed()){
+        s.keysLoaded=true;
+        s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
+    }
+    queue_save(now);
+    event(Level::Info,"MENU","KDW-I602","applied F5 settings");
+    return true;
+}
+bool reload_profile(WindMenu& menu,uint64_t now,bool protectEdits){
+    // A fresh save or a warning that just appeared cannot confirm a discard.
+    const auto notice=g_state->notice;
+    if(protectEdits && (notice==ProfileNotice::Conflict || notice==ProfileNotice::InvalidSave))return false;
+    // A repeated press during an existing read does not start a second
+    // request. Preserve the boundary between old drafts and later edits.
+    if(!g_state->profile.busy() || (g_state->dirty && !g_state->reloadAfterSave))menu.mark_reload();
+    if(!load_config(now,true))return false;
+    menu.finish_reload();
+    return true;
 }
 bool checked_site(std::uint32_t id, cdal_kind kind) {
     cdal_entry_info info{};info.struct_size=sizeof info;
@@ -95,7 +318,25 @@ void install_wind() {
     s.startupIssue=WindIssue::Database;
     cdal::Options options;options.allow_scan=false;
     if(!cdal::init(options)){s.feature.off("CDAL initialization failed");log("OFF: CDAL: %s",cdal::last_error().c_str());return;}
-    log("CDAL runtime=%s database=%s matched=%d",cdal_library_version(),cdal::build().c_str(),cdal_build_matched());
+    const auto stamp=[&](){
+        const auto* name=cdal_build_name();
+        const bool matched=cdal_build_matched()!=0;
+        const auto flags=cdal_build_flags();
+        s.database=name && *name?name:"unavailable";
+        s.bsxChecked=matched?((flags & CDAL_BUILD_BSX_CHECKED)?"yes":"no"):"unknown";
+        return DatabaseStamp{matched,name?name:"",flags};
+    };
+    constexpr uint32_t requiredWindData[]={ids::Weather::GetDustIntensity,ids::Weather::DustClampedInput,
+                                          ids::Weather::DustSecondPathMaximum};
+    s.windSupport=check_wind_data(requiredWindData,stamp,
+        [](uint32_t id){return cdal_build_supports(id,0)!=0;},CDAL_BUILD_HAS_VALUES);
+    if(!s.windSupport.ready){
+        s.feature.off("Wind data unavailable on this game build");
+        log("OFF: CDAL database %s (%s). Install the matching CDAL data and restart.",
+            s.database.c_str(),s.windSupport.status);
+        return;
+    }
+    log("CDAL runtime=%s database=%s matched=1",s.cdalVersion.c_str(),s.database.c_str());
     std::string reason;
     if(!s.feature.require({ids::Weather::GetDustIntensity,ids::Weather::DustClampedInput,ids::Weather::DustSecondPathMaximum},&reason)){
         log("OFF on CDAL build %s: required IDs unavailable: %s",cdal::build().c_str(),reason.c_str());return;
@@ -130,12 +371,23 @@ void install_wind() {
     s.getter_hook=cdal::hooks::Handle(handle);
     s.startupIssue=WindIssue::None;
     s.ready.store(true);publish_factor();s.feature.on();
+    handoff::prepare(s.gameVersion);
     log("READY: register-preserving wind result filter installed; effective factor=%.3f. Bindings are listed in HOTKEY lines.",g_kilroy_factor.load());
 }
 HWND foreground_game() {
     const HWND window=GetForegroundWindow();DWORD pid=0;GetWindowThreadProcessId(window,&pid);
     return pid==GetCurrentProcessId()?window:nullptr;
 }
+// Only a visible, already offered recovery panel can repurpose Compare.
+// A normal comparison, a hidden HUD or a newly reported failure cannot
+// consume the companion. Its contents are checked again on the disk worker.
+bool backup_confirmed(const State& s,bool visible,const Actions& pressed) noexcept {
+    return pressed[Toggle] && !s.cfg.valid && s.notice==ProfileNotice::BackupAvailable &&
+        s.display.issue==WindIssue::Settings && s.display.notice==ProfileNotice::BackupAvailable &&
+        s.panel && visible && s.cfg.hud && s.cfg.keysOn && s.cfg.bindingsOK &&
+        !s.cfg.keys[Reload].key && s.cfg.keys[Panel].key && s.cfg.keys[Toggle].key;
+}
+bool key_is_down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
 unsigned held_modifiers(){
     unsigned result=0;
     if(GetAsyncKeyState(VK_CONTROL)&0x8000)result|=kilroy::Control;
@@ -145,139 +397,400 @@ unsigned held_modifiers(){
     return result;
 }
 
-void support_report(){
+ReportPair capture_report(){
     auto& s=*g_state;const auto& c=s.cfg;const auto issues=s.diag.issues();
     std::ostringstream json,plain;
     const auto add=[&](const char* k,const std::string& v){json<<"  "<<json_string(k)<<": "<<json_string(v)<<",\n";plain<<k<<": "<<v<<"\n";};
     json<<"{\n";add("mod",kOwner);add("version",KILROY_VERSION);add("build",KILROY_BUILD_STRING);
     add("identifier","atmosphere-" KILROY_VERSION "-b" KILROY_BUILD_STRING);add("session",s.session);
+    // The files are promoted separately. Pair by session + report_sequence
+    // to spot an older companion report while one path is locked.
+    add("report_sequence",std::to_string(++s.reportSequence));
+    add("release_channel",KILROY_RELEASE_CHANNEL);
+    add("profile_source",s.recoverySession?"verified_session_copy":!s.cfg.valid?"unavailable":
+        s.revision.exists?"primary_ini":"defaults");
+    add("profile_write_policy",s.recoverySession?"repair_before_saving":!s.cfg.valid?"native_until_valid":
+        s.notice==ProfileNotice::Conflict?"paused_external_change":
+        !s.cfg.bindingsOK?"check_bindings":s.notice==ProfileNotice::InvalidSave?"check_values":
+        s.notice==ProfileNotice::Retry?"retrying":s.dirty?"pending":"idle");
     add("game_file_version",s.gameVersion);add("cdal",s.cdalVersion);add("cdal_database",s.database);
-    add("cdal_api",std::to_string(s.cdalApi));add("cdal_supported","0.9.1 / 0.9.2 (API 10)");
+    add("cdal_api",std::to_string(s.cdalApi));add("cdal_supported","API 10+ with required exports");
+    add("cdal_missing_export",s.missingExport);
+    add("cdal_wind_data",s.windSupport.status);
+    add("cdal_missing_wind_id",s.windSupport.missing?std::to_string(s.windSupport.missing):"");
+    add("cdal_bsx_checked",s.bsxChecked);
     add("wind_blocker",issue_name(s.display.issue));
     add("hook",s.hookStatus);add("health",s.healthStatus);add("weather",weather_name(s.display.field.kind));
     add("field_status",field_status_name(s.display.field.status));add("field_mask",mask_text(s.display.field));
+    const auto advice=reader_advice(s.reader);
+    add("switch_probe",handoff::fault.load()?"fault":handoff::available.load()?"4014_ready":"off");
+    add("switch_state",gate_name(s.observation.gate));
+    add("switch_recoveries",std::to_string(s.switchCount));
+    add("last_switch_guard",gate_name(s.lastGate));
+    add("reader_status",advice.code);add("reader_hint",advice.help);
+    add("reader_file",presence_name(s.files.reader));add("reader_loaded",s.files.readerLoaded?"yes":"no");
+    add("bsx_file",presence_name(s.files.host));add("bsx_loaded",s.files.hostLoaded?"yes":"no");
+    add("bsx_lua_file",presence_name(s.files.lua));add("bsx_lua_loaded",s.files.luaLoaded?"yes":"no");
     add("weather_override_count",s.display.field.status==FieldStatus::Live && s.observation.hasController?std::to_string(s.observation.overrides):"unavailable");
     add("pace",c.wind.curve.pace==2?"cinematic":c.wind.curve.pace==1?"steady":"classic");
-    add("override_policy",c.wind.curve.cooperate?"yield":"keep scaling");
+    add("override_policy",c.wind.curve.cooperate==2?"smart adaptive":c.wind.curve.cooperate?"yield":"keep scaling");
+    add("override_checking",s.monitor.controller.state==OverrideState::Checking?"yes":"no");
+    add("wind_calls_stalled",s.monitor.calls.stalled?"yes":"no");
+    add("hud_recoveries",std::to_string(s.monitor.recoveries));
+    const auto& meter=s.monitor.meter;
+    add("wind_sample_status",signal_name(meter.state));
+    add("measured_input",meter.ratio>=0?std::to_string(meter.input):"unavailable");
+    add("measured_output",meter.ratio>=0?std::to_string(meter.output):"unavailable");
+    add("measured_ratio",meter.ratio>=0?std::to_string(meter.ratio):"unavailable");
+    add("sample_request",meter.ratio>=0?std::to_string(meter.expected):"unavailable");
+    add("reader_unstable",s.monitor.reader.unstable?"yes":"no");
+    add("reader_gap_ms",std::to_string(s.monitor.reader.debt));
+    add("reader_frames_missing",s.monitor.silent.failed?"yes":"no");
+    add("repeated_faults",std::to_string(s.monitor.repeats.total));
+    add("repeat_reason",RepeatWatch::name(s.monitor.repeats.active));
+    add("recovery_pending",s.monitor.recovery.pending?"yes":"no");
+    add("recovery_matches",std::to_string(s.monitor.recovery.matches));
+    add("incident_count",std::to_string(s.monitor.incident.number));
+    add("incident_status",s.monitor.incident.active?"capturing":s.monitor.incident.number?"captured":"none");
+    add("sunny_breeze_depth",std::to_string(c.wind.curve.breeze));
+    add("cloud_response",c.wind.curve.followClouds?"follow cover":"field flags");
+    add("cloud_cover_percent",s.display.field.status==FieldStatus::Live && valid_factor(s.observation.cover)
+        ?std::to_string(whole_percent(s.observation.cover)):"unavailable");
+    add("weather_clock_conflicts",std::to_string(s.observation.history.conflicts));
+    add("weather_last_conflict_seq",std::to_string(s.observation.history.lastConflict));
+    const int direction=s.front.sky.trend.direction;
+    add("cover_alternating",s.front.sky.trend.alternating?"yes":"no");
+    add("cover_direction",direction>0?"increasing":direction<0?"decreasing":"unconfirmed");
+    add("cloud_gust_setting",std::to_string(c.wind.curve.cloudGust));
+    add("cloud_gust_added_points",std::to_string(s.front.sky.gustLift*100.f));
+    add("wind_only_lift",std::to_string(c.wind.curve.windOnly));
+    add("gust_guard_setting",std::to_string(c.wind.curve.gustGuard));
+    add("gust_guard_samples",std::to_string(s.drive.guard.count));
+    add("gust_guard_reference",std::to_string(s.drive.guard.baseline));
+    add("gust_guard_cut_percent",std::to_string(s.drive.guard.cut*100.f));
+    add("gust_guard_episodes",std::to_string(s.drive.episodes));
+    add("wind_soft_returns",std::to_string(s.drive.softReturns));
+    add("wind_steps_limited",std::to_string(s.drive.limited));
+    add("wind_seconds_clipped",std::to_string(s.drive.skipped));
+    add("rain_gust_setting",std::to_string(c.wind.curve.rainGust));
+    add("rain_gust_added_points",std::to_string(s.front.arrival.lift*100.f));
+    add("hud_cover_percent",s.display.observedCover>=0?std::to_string(s.display.observedCover):"unavailable");
+    add("clearing_hold",s.front.clearing.active()?"active":"inactive");
+    add("rain_transition_hold",s.front.rain.holding?"active":"inactive");
+    const bool pendingCover=s.front.rain.holding && s.front.last>=s.front.rain.dryAt && s.front.last-s.front.rain.dryAt<=1500;
+    add("cloud_tracking",pendingCover?"awaiting rain":s.front.sky.active()?"tracking":s.front.sky.samples?"collecting":"inactive");
+    add("cloud_filtered_percent",pendingCover?std::to_string(whole_percent(s.front.rain.dryCover)):s.front.sky.active()?std::to_string(whole_percent(s.front.sky.filtered)):"unavailable");
+    if(s.diag.minimum==Level::Trace && s.weatherTrace.size){
+        add("weather_trace_rows",std::to_string(s.weatherTrace.size));
+        add("weather_trace_evicted",std::to_string(s.weatherTrace.evicted));
+        add("weather_trace_csv",s.weatherTrace.csv());
+    }
     add("override_bypass",s.display.yielding?"active":"inactive");
     add("target_percent",std::to_string(s.display.target));
     add("mode",mode_name(c.wind.mode));add("choice",c.automatic?"Auto":"explicit");add("schema",c.legacy?"legacy":"2");
     add("config",c.valid?"valid":"invalid, native");add("hud",!c.hud?"disabled":(s.hudOK?"initialized":"unavailable"));
+    add("settings_status",profile_advice(s.notice).code);
+    add("settings_pending",s.dirty?"yes":"no");
+    add("recovery_session",s.recoverySession?"yes":"no");
+    add("settings_hint",profile_advice(s.notice).detail);
     add("scope","Shared environmental wind/dust getter. Gameplay consumers and achievements unverified.");
     add("manual_percent",std::to_string(std::lround(100*c.wind.manual)));add("calm_percent",std::to_string(std::lround(100*c.wind.calm)));
     add("session_adjustment_steps",std::to_string(s.adjustments));add("native_calls",std::to_string(g_kilroy_hits.load()));
     add("effective_percent",std::to_string(std::lround(100*g_kilroy_factor.load())));
     json<<"  \"recent_issue_codes\": [";plain<<"Recent issue codes:";
     bool first=true;for(const auto& i:issues){if(!first)json<<", ";first=false;json<<json_string(i);plain<<" "<<i;}
-    json<<"]\n}\n";plain<<"\n"; 
-    const bool t=atomic_report(s.dir/L"KilroyDynamicWind-report.txt",plain.str());
-    const bool j=atomic_report(s.dir/L"KilroyDynamicWind-report.json",json.str());
-    s.reportPending=false;if(!t||!j)s.diag.write(Level::Warning,"REPORT","KDW-W501","cannot replace report; check folder permissions");
+    json<<"]\n}\n";plain<<"\n";
+    const auto& incident=s.monitor.incident;
+    return {s.dir,plain.str(),json.str(),incident.revision!=s.savedIncident?
+        incident.text(s.session,KILROY_VERSION,KILROY_BUILD_STRING):std::string{}};
 }
-void sample_health(){
+void complete_report(State& s,bool ok,uint64_t now){
+    if(ok){s.reportRetryAt=0;return;}
+    if(!s.reportRetryAt)
+        s.diag.write(Level::Warning,"REPORT","KDW-W501","cannot replace report; retry scheduled");
+    s.reportPending=true;
+    s.reportRetryAt=now+10000;
+}
+template<class Writer> void service_reports(State& s,Writer& writer,uint64_t now) noexcept {
+    const auto result=writer.poll();
+    if(result==ReportProgress::Busy)return;
+    if(result==ReportProgress::Saved)s.savedIncident=s.submittedIncident;
+    if(result!=ReportProgress::Idle)complete_report(s,result==ReportProgress::Saved,now);
+    if(!report_due(s.reportPending,s.lastReport,s.reportRetryAt,now))return;
+    // Generating optional diagnostics must never stop wind processing.
+    s.lastReport=now;
+    try{
+        if(writer.submit(capture_report())){s.submittedIncident=s.monitor.incident.revision;s.reportPending=false;return;}
+    }catch(...){}
+    complete_report(s,false,now);
+}
+void sample_health(uint64_t now=GetTickCount64()){
     auto& s=*g_state;const auto hits=g_kilroy_hits.load();
     if(hits==s.lastHits)return; // Pauses and menus do not prove a fault.
+    if(now<s.lastHealthPair || now-s.lastHealthPair>1500)s.healthy=s.invalid=0;
+    s.lastHealthPair=now;
     s.lastHits=hits;auto pair=unpack_pair(g_kilroy_sample.load());
+    s.monitor.meter.read(pair[0],pair[1],g_kilroy_factor.load(),now);
     bool ok=std::isfinite(pair[0])&&std::isfinite(pair[1])&&pair[0]>=0&&pair[1]>=0&&pair[1]<=pair[0]+0.0001f;
     if(ok){s.invalid=0;s.healthy=std::min(s.healthy+1,3u);}
     else{s.healthy=0;s.invalid=std::min(s.invalid+1,3u);}
     if(s.invalid==3 && !s.degraded){s.degraded=true;s.healthStatus="suspended: invalid samples";event(Level::Warning,"HEALTH","KDW-W204","three invalid active samples; using native");}
     if(s.healthy==3 && s.degraded){s.degraded=false;event(Level::Info,"HEALTH","KDW-I205","three valid active samples; processing resumed");s.reportPending=true;}
-    if(ok&&!s.degraded&&s.healthStatus!="receiving valid samples"){s.healthStatus="receiving valid samples";s.reportPending=true;}
+    if(ok&&!s.degraded&&!s.monitor.calls.stalled&&s.healthStatus!="receiving valid samples"){s.healthStatus="receiving valid samples";s.reportPending=true;}
 }
-void tick_engine(uint64_t now,const WeatherSample& w){
+void monitor_calls(State& s,const WeatherMessage& w,uint64_t now,bool playing){
+    const auto calls=s.lastHits; // Same generation as sample_health.
+    const auto before=s.monitor.calls.stalled;
+    const auto field=observed_field(w,now);
+    const bool eligible=playing && s.ready && s.cfg.valid && s.menuEnabled &&
+        s.cfg.wind.mode!=Mode::Vanilla && field.status==FieldStatus::Live && field.kind!=Weather::Unknown;
+    // If the reader disappears after a stall, Manual can still recover on
+    // fresh native calls. Never start a new stall timer from worker time.
+    s.monitor.calls.observe(w.at,calls,eligible,s.invalid==0,now,playing && !world_paused(w,now));
+    if(before==s.monitor.calls.stalled)return;
+    if(s.monitor.calls.stalled)s.healthStatus="waiting for wind calls";
+    s.reportPending=true;
+    if(before){s.healthStatus="receiving valid samples";event(Level::Info,"HEALTH","KDW-I208","wind callbacks resumed after three valid checks");}
+    else event(Level::Warning,"HEALTH","KDW-W207","field advancing without wind calls for 12 s, using native");
+}
+void service_reader_files(State& s,const WeatherMessage& w,const FieldState& field,uint64_t now){
+    // File presence is diagnostic only. An unavailable drive must not delay
+    // bypass, input processing or use of a live published weather sample.
+    if(auto result=s.fileCheck.poll()){
+        if(result->ok){s.files=result->files;s.reportPending=true;}
+        else s.nextFileCheck=now+10000;
+    }
+    if(now>=s.nextFileCheck && !s.fileCheck.busy()){
+        s.nextFileCheck=now+(field.status==FieldStatus::Waiting && !w.at?10000:60000);
+        ReaderCheck request{s.dir};
+        if(s.dispatch==Dispatch::Inline){
+            request.execute();
+            if(request.ok)s.files=request.files;
+        }else if(!s.fileCheck.submit(std::move(request)))s.nextFileCheck=now+10000;
+    }else if((w.at && !s.observation.at) || (field.status!=s.display.field.status &&
+             (field.status==FieldStatus::Stale || s.display.field.status==FieldStatus::Stale ||
+              s.display.field.status==FieldStatus::Waiting))){
+        refresh_modules(s.files);
+    }
+}
+void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNotify=true,bool focused=true){
     auto& s=*g_state; auto& c=s.cfg;
-    const auto field=field_state(w,now);
-    if(observe_weather(c,s.providerSeen,field.kind)){
+    const auto field=observed_field(w,now);
+    service_reader_files(s,w,field,now);
+    const auto reader=w.conflict && fresh(w,now)?ReaderState::Conflict:reader_state(field,w.unavailable,s.files);
+    if(c.valid && observe_weather(c,s.providerSeen,field.kind)){
         s.reportPending=true;
         event(Level::Info,"MODE","KDW-I402","Auto selected Adaptive from a valid field weather mask");
     }
-    const bool operational=s.ready && c.valid && !s.degraded && s.menuEnabled;
-    const auto command=s.front.resolve(c.wind,operational,w,now);
-    const double dt=s.lastTick?double(now-s.lastTick)/1000.0:0.0;
-    const float applied=advance(g_kilroy_factor.load(),command,dt,c.wind.mode==Mode::Adaptive?c.wind.curve.pace:0);
-    g_kilroy_factor.store(applied,std::memory_order_release);
-    auto view=wind_display(c.wind,field,command,applied,operational,c.automatic);
-    view.issue=!s.ready?s.startupIssue:!c.valid?WindIssue::Settings:s.degraded?WindIssue::Health:
-               !s.menuEnabled?WindIssue::Disabled:WindIssue::None;
-    view.yielding=operational && yielding(c.wind,w,now);
-    view.transition=s.front.pending!=s.front.current;
-    feed.update(now,view,w,command,applied);
-    s.observation=w;
-    if(!s.lastTick || view.issue!=s.display.issue || !(field==s.display.field) || view.yielding!=s.display.yielding ||
-        view.transition!=s.display.transition || (view.actual==view.target && s.display.actual!=view.actual)){
-        event(Level::Info,"WEATHER","KDW-I401",weather_event(view));
+    auto& monitor=s.monitor;
+    const bool operational=s.ready && c.valid && !s.degraded && !monitor.calls.stalled && s.menuEnabled;
+    const auto previousControl=monitor.controller.state;
+    const bool checking=monitor.controller.observe(c.wind,w,now);
+    // Keep-scaling still honours the actual field flags, but a controller
+    // change must never carry pending cloud or rain gusts into a new regime.
+    if((previousControl==OverrideState::Scaling)!=(monitor.controller.state==OverrideState::Scaling))s.front={};
+    const bool tracked=s.front.sky.active(),held=s.front.rain.holding;
+    const auto requested=s.front.resolve(c.wind,operational && !checking,w,now);
+    auto& guard=s.drive.guard;
+    const bool guarding=guard.active();
+    const bool live=reader==ReaderState::Live && !monitor.previousBypass && !monitor.reader.unstable &&
+                    !s.invalid && !checking && c.wind.mode==s.display.mode;
+    const auto command=guard.follow(c.wind,s.front,w,s.observation,monitor.meter,requested,now,live);
+    if(guard.active()!=guarding){
+        if(guard.active())++s.drive.episodes;
         s.reportPending=true;
     }
+    if(tracked!=s.front.sky.active() || held!=s.front.rain.holding)s.reportPending=true;
+    const double dt=s.lastTick && now>=s.lastTick?double(now-s.lastTick)/1000.0:0.0;
+    const float previousFactor=g_kilroy_factor.load();
+    const bool missedPause=w.history.lastPause!=s.observation.history.lastPause;
+    const float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause);
+    if(previousFactor!=applied)g_kilroy_factor.store(applied,std::memory_order_release);
+    // A complete pause can be shorter than a worker tick. Do not carry
+    // confirmation across travel, a change of mode or a native handoff.
+    if(missedPause || command.bypass!=monitor.previousBypass || c.wind.mode!=s.display.mode){
+        monitor.meter.restart();
+        if(monitor.recovery.pending)monitor.recovery.arm(now,monitor.meter.serial);
+    }
+    monitor.previousBypass=command.bypass;
+    monitor.meter.command(applied,now);
+    auto view=wind_display(c.wind,field,command,applied,operational,c.automatic);
+    view.issue=!s.ready?s.startupIssue:!c.valid?WindIssue::Settings:s.degraded?WindIssue::Health:
+               !s.menuEnabled?WindIssue::Disabled:monitor.calls.stalled?WindIssue::Stalled:WindIssue::None;
+    view.guardActive=guard.active();
+    view.notice=s.notice;
+    view.yielding=operational && (checking || yielding(c.wind,w,now));
+    view.checkingOverride=operational && checking;
+    view.transition=s.front.pending!=s.front.current;
+    if(view.mode==Mode::Adaptive || view.automatic)view.weather_hint=reader_advice(reader).brief;
+    describe_sky(view,c.wind,s.front,w);
+    s.weatherTrace.observe(s.diag.minimum==Level::Trace,now,w,c.wind,s.front,command,applied,checking);
+    const bool gap=!operational || world_paused(w,now) || (view.mode==Mode::Adaptive && reader!=ReaderState::Live);
+    const bool silentBefore=monitor.silent.failed;
+    monitor.silent.observe(now,s.lastHealthPair,s.menuEnabled && focused && !w.at &&
+        (view.automatic || view.mode==Mode::Adaptive) && reader==ReaderState::NoFrames);
+    if(silentBefore!=monitor.silent.failed){
+        s.reportPending=true;
+        if(monitor.silent.failed)event(Level::Warning,"HEALTH","KDW-W209","active wind calls for 12 s without reader frames, awaiting proof of play");
+    }
+    auto alert=alert_for(monitor,view,reader,w.gate,now,s.reportRetryAt!=0,s.backupFailed,w.at);
+    const bool inPlay=can_warn(monitor,w,now,missedPause);
+    const bool track=inPlay && focused && s.menuEnabled && !missedPause && w.safe && !world_paused(w,now);
+    if(monitor.repeats.observe(now,track,view.mode,fault_bits(view,reader,monitor,s.invalid!=0,s.backupFailed,s.reportRetryAt!=0))){
+        event(Level::Warning,"HEALTH","KDW-W210",std::string("10 occurrences in 30 s: ")+RepeatWatch::name(monitor.repeats.active));
+        s.reportPending=true;
+    }
+    // Keep a single readable warning through alternating short failures.
+    // A real error always has priority over a pattern.
+    if(alert.level!=Severity::Error){
+        auto pattern=monitor.repeats.alert(now);
+        if(pattern)alert=pattern;
+    }
+    const bool problem=is_problem(alert);
+    if(problem)monitor.recovery.arm(now,monitor.meter.serial);
+    if(!s.menuEnabled || view.mode!=s.display.mode || view.mode==Mode::Vanilla)
+        monitor.recovery={};
+    const bool repaired=monitor.recovery.verify(now,monitor.meter,!alert && !gap && !command.bypass &&
+        !view.yielding && !view.transition && !monitor.reader.unstable &&
+        (view.mode!=Mode::Adaptive || (reader==ReaderState::Live && monitor.reader.clean>=3)));
+    monitor.update(alert,now,inPlay && canNotify && s.menuEnabled,s.panel);
+    if(repaired){
+        ++monitor.recoveries; // Recovery stays in history and the report.
+        s.reportPending=true;
+    }
+    monitor.health=health_view(monitor,view,command.bypass);
+    const bool controlled=monitor.controller.count>0;
+    const unsigned edges=monitor.edges.observe(view,controlled,w.gate,problem,repaired);
+    monitor.timeline.observe(now,view,gap,controlled,(edges&ActorSwap)!=0,w.history.lastPause,edges);
+    if(monitor.incident.observe(now,view,w,monitor.meter,command.bypass,edges,alert.title))
+        s.reportPending=true;
+    if(reader==ReaderState::Conflict)feed.invalidate();
+    else feed.update(now,view,w,command,applied);
+    if(w.history.conflicts!=s.observation.history.conflicts)s.reportPending=true;
+    if(w.gate!=s.observation.gate){
+        if(w.gate==Gate::Recovered)++s.switchCount;
+        if(w.gate!=Gate::Normal && w.gate!=Gate::Service)s.lastGate=w.gate;
+        s.reportPending=true;
+    }
+    s.observation=w;
+    const bool urgent=!s.lastTick || view.issue!=s.display.issue;
+    const bool statusChange=urgent || view.notice!=s.display.notice || reader!=s.reader || view.mode!=s.display.mode ||
+        previousControl!=monitor.controller.state || view.automatic!=s.display.automatic || view.yielding!=s.display.yielding || view.skyState!=s.display.skyState;
+    const bool changed=statusChange || !(field==s.display.field) || view.transition!=s.display.transition ||
+        (view.actual==view.target && s.display.actual!=view.actual);
+    if(statusChange)menu.set_status(menu_status(view,reader).c_str());
+    if(s.weatherLog.due(now,changed,urgent)){
+        if(s.diag.minimum<=Level::Info)
+            event(Level::Info,"WEATHER","KDW-I401",weather_event(view)+" reader="+reader_advice(reader).code);
+        s.reportPending=true;
+    }
+    s.reader=reader;
     s.lastTick=now;
     s.display=view;
+}
+// Isolate a failed overlay initialization from the wind worker. Time-based
+// retries also cover a HUD that is enabled later through a valid INI reload.
+template<class Init> void ensure_hud(State& s,uint64_t now,Init init,const HudOptions* view=nullptr){
+    if(s.hudOK || !hud_enabled(s.menuEnabled,s.cfg.hud,view?*view:s.cfg.displayOptions) || now<s.hudRetryAt)return;
+    const bool retry=s.hudRetryAt!=0;
+    s.hudOK=init();
+    if(s.hudOK){
+        s.hudRetryAt=0;
+        if(retry)event(Level::Info,"HUD","KDW-I304","overlay initialization recovered");
+        s.reportPending=true;
+    }else{
+        s.hudRetryAt=now+10000;
+        if(!retry)event(Level::Warning,"HUD","KDW-W303","overlay unavailable; retry in 10 seconds");
+    }
 }
 DWORD WINAPI start(LPVOID){
     try{
         g_state=new State(sibling(L"KilroyDynamicWind.ini").parent_path());auto& s=*g_state;
         HMODULE pinned=nullptr;
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&start),&pinned))return 0;
+        s.diag.enable_async();
         FILETIME ft{};GetSystemTimeAsFileTime(&ft);s.session=std::to_string((uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime);
         s.gameVersion=game_version();
         event(Level::Info,"BOOT","KDW-I001",std::string(kOwner)+" " KILROY_VERSION " build " KILROY_BUILD_STRING " session="+s.session+" game="+s.gameVersion);
-        load_config();Sleep(20000);
+        // Read the profile after the existing host startup delay, immediately
+        // before activation, so the first frame sees the newest on-disk choice.
+        Sleep(20000);
+        load_config(GetTickCount64());
         // A missing or ABI-incompatible dependency leaves the ASI in UI/diagnostic-only mode.
         // Keep the verified runtime loaded for the full lifetime of the wind filter.
         const auto cdalModule=LoadLibraryExW(sibling(L"cdal.dll").c_str(),nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         const auto runtime=inspect_runtime(cdalModule);
         s.cdalVersion=runtime.version;s.cdalApi=runtime.api;s.startupIssue=runtime.issue;
+        s.missingExport=runtime.missingExport;
         if(runtime.issue==WindIssue::None){
             install_wind();
-            s.database=cdal::build();
-            if(s.database.empty())s.database="unavailable";
-        }else log("OFF: %s. Need CDAL 0.9.1 or 0.9.2 with API 10. Found %s, API %u",
+        }else log("OFF: %s. Need CDAL API 10+ with required exports. Found %s, API %u",
             issue_name(runtime.issue),runtime.version.c_str(),runtime.api);
-        s.hudOK=s.hud.init(g_module,[](const char* line){log("%s",line);});
-        if(!s.hudOK)event(Level::Warning,"HUD","KDW-W303","overlay initialization failed; INI controls remain available");
         event(Level::Info,"BOOT","KDW-I004",s.ready?"wind filter ready":"native fallback active");
         WindMenu menu;
         menu.game_directory(s.ini.parent_path());
         menu.sync(s.cfg,s.providerSeen);
-        std::array<KeyRepeat,ActionCount> keys{};
-        uint64_t healthAt=0,reportAt=0,lastReport=0,focusedSince=0;bool welcomed=false;
-        std::array<bool,256> held{};
+        HudPreview preview;
+        KeyLatches keys{};
+        InputContinuity input;
+        uint64_t healthAt=0,reportAt=0;
+        HudDemand hudDemand;
+        auto previousHud=HudRequest::Hidden;
+        // A physical key already down when a new binding takes effect needs a release.
+        auto held=sample_primaries(s.cfg.keys,key_is_down);
         for(;;){
             MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-            const auto now=GetTickCount64();HWND game=foreground_game();const auto w=mailbox().get();
+            const auto now=GetTickCount64();HWND game=foreground_game();
             if(menu.connect(now))event(Level::Info,"MENU","KDW-I601",menu.icons_ready() ?
                 "registered with Crimson Mod Menu; slider icons attached" : "registered with Crimson Mod Menu; using text sliders");
             const bool enabled=menu.enabled(now);
-            if(enabled!=s.menuEnabled){s.menuEnabled=enabled;s.panel=false;s.hud.dismiss();s.reportPending=true;}
-            if(!game){focusedSince=0;if(s.panel){s.panel=false;s.hud.dismiss();}}
-            else if(!focusedSince)focusedSince=now;
+            if(enabled!=s.menuEnabled){
+                s.menuEnabled=enabled;
+                if(!enabled)g_kilroy_factor.store(1);
+                s.panel=false;s.hud.dismiss();s.reportPending=true;
+            }
+            if(!game && s.panel){s.panel=false;s.hud.dismiss();}
+            bool confirmedOpen=false;
+            const bool menuOpen=menu.menu_open(&confirmedOpen);
+            const auto profile=poll_profile(s,menu,now);
+            if(profile.reset){
+                keys={};held=sample_primaries(s.cfg.keys,key_is_down);
+                if(!s.panel)s.hud.dismiss();
+            }
+            const bool menuSaved=consume_menu(menu,now);
+            if(menu.shortcuts_changed()){
+                keys={};held=sample_primaries(s.cfg.keys,key_is_down);
+            }
             const auto mods=held_modifiers();
-            std::array<bool,ActionCount> pressed{};
             // Chords with the same primary key are latched until primary release.
             // Releasing Shift before F10 must not open the panel after cycling.
-            std::array<bool,256> physical{};
-            for(const auto& key:s.cfg.keys)if(key.key)physical[key.key]=(GetAsyncKeyState(key.key)&0x8000)!=0;
+            const auto physical=sample_primaries(s.cfg.keys,key_is_down);
             const auto padEvents=menu.take_pad_events();
-            bool allowed=game && s.menuEnabled && !menu.menu_open() && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded) && !(fresh(w,now)&&!w.safe);
+            const auto w=mailbox().get();
+            const bool inputReady=input.ready(w,GetTickCount64());
+            bool allowed=inputReady && game && s.menuEnabled && !menuOpen && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded);
             GUITHREADINFO gui{sizeof(gui)};
             if(game && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
                 if(gui.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE))allowed=false;
                 if(gui.hwndFocus){wchar_t cls[64]{};GetClassNameW(gui.hwndFocus,cls,64);
                     if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))allowed=false;}
             }
-            for(size_t i=0;i<keys.size();++i){const auto& k=s.cfg.keys[i];
-                bool on=chord_active(k,physical[k.key],mods,allowed,true);
-                pressed[i]=keys[i].press(on&&(!held[k.key]||keys[i].was),now,i==Less||i==More) ||
-                           (allowed && (padEvents & (1u<<i)));}
-            held=physical;
+            const auto pressed=sample_actions(s.cfg.keys,keys,held,physical,mods,padEvents,allowed,now);
+            const bool adjusting=manual_adjustment(pressed,keys,allowed && s.cfg.valid && s.ready);
             if(std::any_of(pressed.begin(),pressed.end(),[](bool active){return active;}) &&
                s.controllerHints!=(padEvents!=0)){
                 s.controllerHints=padEvents!=0;
                 s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
             }
-            bool change=false,show=false;
-            if(pressed[Reload]){load_config();keys={};s.hud.dismiss();show=true;}
-            else if(pressed[Panel]&&s.cfg.hud){s.panel=!s.panel;if(!s.panel)s.hud.dismiss();show=s.panel;}
+            bool change=false;
+            if(pressed[Reload] || backup_confirmed(s,s.hud.visible(),pressed)){
+                // A conflict first reported on this tick was not yet visible
+                // when the player pressed the shortcut. Require a new, informed press.
+                if(reload_profile(menu,now,menuSaved||profile.show))held=sample_primaries(s.cfg.keys,key_is_down);
+                keys={};if(!s.panel)s.hud.dismiss();
+            }
+            else if(pressed[Panel]&&s.cfg.hud){s.panel=!s.panel;if(!s.panel)s.hud.dismiss();}
             else if(s.cfg.valid){
                 auto& c=s.cfg;
                 if(pressed[Defaults]){c.wind=recommended().wind;c.automatic=true;s.providerSeen=false;change=true;}
@@ -286,36 +799,57 @@ DWORD WINAPI start(LPVOID){
                 else if(pressed[Less]!=pressed[More] && s.ready){
                     auto prev=c.wind;adjust(c.wind,pressed[More]?1:-1);
                     change=prev.mode!=c.wind.mode||prev.manual!=c.wind.manual||prev.calm!=c.wind.calm;
-                    if(change){++s.adjustments;c.automatic=false;}show=true;
+                    if(change){++s.adjustments;c.automatic=false;}
                 }
             }
-            if(menu.sync(s.cfg,s.providerSeen)){
-                change=true;
-                if(menu.shortcuts_changed()){
-                    keys={}; s.keysLoaded=true;
-                    s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
-                }
-                event(Level::Info,"MENU","KDW-I602","applied F5 settings");
-            }
-            menu.refresh(now);
-            if(change){s.front={};s.changed=now;s.dirty=true;s.saveAttempts=0;s.reportPending=true;show=true;
+            if(change){queue_save(now);
                 if(pressed[Cycle]||pressed[Toggle]||pressed[Defaults])event(Level::Info,"MODE","KDW-I403",mode_name(s.cfg.wind.mode));}
-            if(now>=healthAt){sample_health();healthAt=now+500;}
-            tick_engine(now,w);
-            if(s.cfg.hud&&s.hudOK)s.hud.presentation(s.display,s.panel);
-            if(show||s.panel||keys[Less].was||keys[More].was){
-                if(s.cfg.hud&&s.hudOK){s.hud.show(now);welcomed=true;}
-            }else if(!welcomed&&focusedSince&&now-focusedSince>=600){
-                welcomed=true;if(s.cfg.welcome&&s.cfg.hud&&s.hudOK){s.hud.welcome(now);}
+            // Explicit profile actions get first use of the channel on a retry tick.
+            if(s.readAt && now>=s.readAt && !s.profile.busy() && (!s.cfg.valid || !menuOpen))load_config(now);
+            if(now>=healthAt){
+                sample_health(now);monitor_calls(s,w,now,game && !menuOpen && inputReady);
+                healthAt=now+500;
             }
-            if(s.dirty && now-s.changed>=(s.saveAttempts?10000:600) && !keys[Less].was&&!keys[More].was){
-                if(persist_settings(s.ini,s.cfg)){s.dirty=false;s.cfg.legacy=false;event(Level::Info,"CONFIG","KDW-I103",std::string("saved mode=")+mode_name(s.cfg.wind.mode)+" steps="+std::to_string(s.adjustments));}
-                else {s.changed=now;++s.saveAttempts;if(s.saveAttempts==1)event(Level::Warning,"CONFIG","KDW-W104","atomic save failed; original retained; retry in ten seconds");}
+            service_save(now,keys[Less].was||keys[More].was);
+            if(!inputReady && s.panel){s.panel=false;s.hud.dismiss();}
+            const bool eligible=game && s.menuEnabled && s.cfg.valid && s.cfg.hud &&
+                !profile.reset && inputReady;
+            const auto view=preview.view(s.cfg.displayOptions,s.panel,menu.hud_preview(confirmedOpen,eligible && s.panel));
+            if(view.dismiss)s.hud.dismiss();
+            ensure_hud(s,now,[&]{return s.hud.init(g_module,[](const char* line){log("%s",line);});},&view.options);
+            const auto latest=mailbox().get();
+            const auto engineNow=GetTickCount64();
+            tick_engine(engineNow,latest,menu,game && !menuOpen && s.hudOK &&
+                        hud_enabled(s.menuEnabled,s.cfg.hud,view.options),game && !menuOpen);
+            menu.refresh(now);
+            const bool displayHud=s.hudOK && hud_enabled(s.menuEnabled,s.cfg.hud,view.options) &&
+                !suppress_overlay(latest,engineNow,s.monitor);
+            if(adjusting)s.monitor.adjust();
+            const auto alert=s.monitor.banner(engineNow,view.panel);
+            const auto demand=hudDemand.choose(engineNow,game && displayHud,view.panel,alert,
+                s.cfg.welcome,s.monitor.played,menuOpen,adjusting,
+                allowed && s.cfg.valid && s.ready && s.hud.slider_active());
+            if(demand==HudRequest::Hidden){
+                if(previousHud!=HudRequest::Hidden)s.hud.dismiss();
+            }else{
+                if(demand==HudRequest::Initialize){
+                    if(previousHud!=demand){
+                        s.hud.presentation(WindDisplay{},false,view.options);
+                        s.hud.monitor(s.monitor,{});
+                        s.hud.welcome(engineNow);
+                    }
+                }else{
+                    s.hud.presentation(s.display,view.panel,view.options);
+                    s.hud.monitor(s.monitor,alert);
+                    if(demand!=HudRequest::FinishSlider)s.hud.show(engineNow);
+                }
+                s.hud.tick(game,engineNow);
             }
-            if(s.menuEnabled&&s.cfg.hud&&s.hudOK)s.hud.tick(game,now);else s.hud.hide();
-            if(now>=reportAt){event(Level::Debug,"HEALTH","KDW-D206",s.healthStatus+" calls="+std::to_string(g_kilroy_hits.load()));
-                event(Level::Trace,"ENGINE","KDW-T404","effective factor="+std::to_string(g_kilroy_factor.load()));reportAt=now+60000;s.reportPending=true;}
-            if(s.reportPending && (!lastReport||now-lastReport>=2500)){support_report();lastReport=now;}
+            previousHud=demand;
+            if(now>=reportAt){if(s.diag.minimum<=Level::Debug)event(Level::Debug,"HEALTH","KDW-D206",s.healthStatus+" calls="+std::to_string(g_kilroy_hits.load()));
+                if(s.diag.minimum<=Level::Trace)event(Level::Trace,"ENGINE","KDW-T404","effective factor="+std::to_string(g_kilroy_factor.load()));
+                reportAt=now+60000;s.reportPending=true;}
+            service_reports(s,s.reportWriter,GetTickCount64());
             Sleep(game?16:100);
         }
     }catch(...){g_kilroy_factor.store(1);if(g_state){g_state->ready=false;g_state->hud.hide();event(Level::Critical,"BOOT","KDW-C001","worker stopped; native fallback");}}
@@ -337,12 +871,31 @@ BOOL WINAPI DllMain(HINSTANCE module,DWORD reason,LPVOID) {
     return TRUE;
 }
 extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV1(unsigned mask,unsigned state) noexcept {
-    try{mailbox().put({GetTickCount64(),state==1?mask:0,state!=0});}catch(...){}
+    try{mailbox().put(weather_message(GetTickCount64(),mask,state));}catch(...){}
 }
 
 extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV2(unsigned mask,unsigned state,unsigned controller,unsigned overrides) noexcept {
-    try{const bool known=state==1 && controller==1;
-        mailbox().put({GetTickCount64(),state==1?mask:0,state!=0,known,known?overrides:0});}catch(...){}
+    try{mailbox().put(weather_message(GetTickCount64(),mask,state,controller,overrides));}catch(...){}
+}
+extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV3(unsigned mask,unsigned state,unsigned controller,
+        unsigned overrides,float cover,ULONGLONG captured) noexcept {
+    try{mailbox().put(sky_message(GetTickCount64(),mask,state,controller,overrides,cover,captured));}catch(...){}
+}
+// Reader requests this synchronously on the game thread. Only scalar data crosses modules.
+extern "C" __declspec(dllexport) kilroy::Gate __cdecl KilroySwitchSampleV1(
+        kilroy::SwitchStability* chain,ULONGLONG now,ULONGLONG token,kilroy::SwitchReading* sample) noexcept {
+    if(!chain || !sample)return kilroy::Gate::Guarded;
+    return kilroy::handoff::probe(*chain,now,token,g_kilroy_hits.load(),*sample);
+}
+extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned mask,unsigned state,unsigned controller,
+        unsigned overrides,float cover,ULONGLONG captured,kilroy::Gate gate) noexcept {
+    try{
+        auto msg=kilroy::sky_message(GetTickCount64(),mask,state,controller,overrides,cover,captured);
+        // A timed-out successful read cannot turn into an independent READY.
+        msg.gate=msg.unavailable?((state==2 && (gate==kilroy::Gate::ReadyGap || gate==kilroy::Gate::Loading))?
+            gate:kilroy::Gate::Service):gate;
+        mailbox().put(msg);
+    }catch(...){}
 }
 extern "C" __declspec(dllexport) int __cdecl KilroyReadWindV1(KilroyWindV1* out,uint32_t bytes) noexcept {
     return feed.read(out,bytes,GetTickCount64());

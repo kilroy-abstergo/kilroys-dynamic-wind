@@ -1,0 +1,50 @@
+#pragma once
+#include "hotkeys.hpp"
+#include "weather_mailbox.hpp"
+
+namespace kilroy {
+struct InputContinuity {
+    uint64_t seenPause=0;
+    bool ready(const WeatherSample& w,uint64_t now){
+        // On the first poll after a missed pause, drain queued pad events
+        // and prime held keys without firing. Never replay across travel.
+        const bool continuous=seenPause==w.history.lastPause;
+        seenPause=w.history.lastPause;
+        return continuous && !world_paused(w,now);
+    }
+};
+using HeldKeys=std::array<bool,256>;
+template<class Down> HeldKeys sample_primaries(const Bindings& bindings,Down down){
+    HeldKeys result{},sampled{};
+    for(const auto& b:bindings)if(b.key && !sampled[b.key]){
+        result[b.key]=down(b.key);
+        sampled[b.key]=true;
+    }
+    return result;
+}
+using KeyLatches=std::array<KeyRepeat,ActionCount>;
+using Actions=std::array<bool,ActionCount>;
+// Consume the same accepted actions as the worker. A held keyboard chord
+// stays down between repeat ticks. Gamepad actions arrive as single pulses.
+inline bool manual_adjustment(const Actions& fire,const KeyLatches& keys,bool enabled) noexcept {
+    return enabled && ((fire[Less] || keys[Less].was) != (fire[More] || keys[More].was));
+}
+inline Actions sample_actions(const Bindings& bindings,KeyLatches& keys,HeldKeys& held,
+                       const HeldKeys& physical,unsigned mods,unsigned pads,bool allowed,uint64_t now){
+    Actions pressed{};
+    for(size_t i=0;i<keys.size();++i){
+        const auto& key=bindings[i];
+        const bool on=chord_active(key,physical[key.key],mods,allowed,true);
+        pressed[i]=keys[i].press(on && (!held[key.key] || keys[i].was),now,i==Less || i==More)
+                   || (allowed && (pads & (1u<<i)));
+    }
+    held=physical;
+    // Never resolve a simultaneous reset, reload or mode change by enum
+    // priority. A held repeat counts even between deadlines. Latch every
+    // involved physical key until release, including on keyboard/pad overlap.
+    unsigned active=0;
+    for(size_t i=0;i<ActionCount;++i)if(pressed[i] || keys[i].was)++active;
+    if(active>1){keys={};pressed={};}
+    return pressed;
+}
+}
