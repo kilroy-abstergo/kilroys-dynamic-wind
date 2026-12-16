@@ -220,7 +220,9 @@ void handoff(const fs::path& folder){
     std::cout<<"PASS 100% handoff, short hidden travel, invalid sample recovery requires fresh observations\n";
 }
 #include "wind_drive_stress.hpp"
+#include "adaptive_045.hpp"
 void run(const fs::path& root){
+    adaptive_edits();
     const auto folder=root/"health038";fs::create_directory(folder);
     g_kilroy_next=reinterpret_cast<void*>(native_value);
     FilterMeter meter;
@@ -237,6 +239,7 @@ void run(const fs::path& root){
             meter.state==Signal::Match && std::abs(meter.ratio-scale)<.00001f,"paired native scale");
     }
     std::cout<<"PASS 1000000 paired in/out readings using the actual filter with synthetic inputs, 0-100%\n";
+    adaptive_rise(folder);
     recovery_043(folder);regressions(folder);capture(folder);handoff(folder);wind_drive(folder);
     g_kilroy_next=nullptr;g_kilroy_factor.store(1);
 }
