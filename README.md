@@ -1,100 +1,63 @@
 # Kilroy's Dynamic Wind
 
-**The Atmosphere Update · v1.3.13 · Build 019 · Windows x64**
+**Version 1.8.38 · Build 044 · Crimson Desert · Windows x64**
 
-Set a calmer baseline for clear days, let storms pick up or choose one fixed wind strength. The game still decides when gusts arrive and which way they blow. Press **F10** to see the target and applied strength.
+Set a breeze for clear days and let the wind build as a storm rolls in. Crimson Desert still decides when the weather changes, which way the wind blows and when a gust arrives. Kilroy scales the strength of the game's environmental wind.
 
-[Download Build 019](https://github.com/kilroy-abstergo/kilroys-dynamic-wind/releases/tag/v1.3.13) · [Nexus Mods](https://www.nexusmods.com/crimsondesert/mods/4865?tab=files) · [Release notes](RELEASE-NOTES.md) · [Build from source](BUILDING.md)
+[Download on Nexus Mods](https://www.nexusmods.com/crimsondesert/mods/4865?tab=files) · [GitHub release](https://github.com/kilroy-abstergo/kilroys-dynamic-wind/releases/tag/v1.8.38) · [Release notes](RELEASE-NOTES.md) · [Troubleshooting](KNOWN_ISSUES.md)
 
-## Which file do I need?
+![F10 wind panel with the last minute of applied and target wind](docs/images/KDW-044-Timeline.png)
 
-| Installation | Download | What to do |
+*Build 044 panel rendered with simulated readings.* [Settings guide](FEATURES.md) · [Build from source](BUILDING.md) · [Changes since Build 019](CHANGELOG.md)
+
+## Choose your download
+
+| How you install mods | Download | What to install |
 | --- | --- | --- |
-| Manual or Vortex | **Atmosphere (Build 019)** | Includes the core and Adaptive reader. For Vortex, choose the components in the installer. |
-| Definitive Mod Manager | **DMM Core (Build 019)** | Use Mods → Import and enable the ASI. |
-| Adaptive with DMM | **DMM Reader (Build 019)** | Add this alongside DMM Core. Merge its `bin64` folder into the game root manually. |
+| Manual | **Atmosphere** | Copy `bin64/KilroyDynamicWind.asi` beside `CrimsonDesert.exe`. For Adaptive, merge the entire `bin64` folder into the game root. |
+| Vortex | **Atmosphere** | Use [the Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Install from file, choose **Core only** or **Core and Adaptive weather**, enable and deploy. |
+| Definitive Mod Manager | **DMM Core** | Use **Mods → Import**. In **ASI Mods**, enable KilroyDynamicWind in the default `bin64` folder. |
+| Adaptive with DMM | **DMM Reader** in addition to DMM Core | Unzip the Reader manually and merge its `bin64` folder into the game root. Only the Core ZIP goes into DMM. |
 
-Choose a single core. Close the game and back up `bin64/KilroyDynamicWind.ini` before updating. In DMM, **Disable** preserves your settings. **Delete** removed the INI in testing.
+**Use one core.** Close the game and back up the Kilroy binaries, `bin64/KilroyDynamicWind.ini` and its `.lastgood` copy outside the game folder before upgrading. Leave your settings in place. The example INI is for reference. DMM may offer a separate **Update** action after import. Use it if offered, then confirm Build 044 in F10. DMM's **Delete** action can remove your INI.
 
-## Wind stuck at 100% with CDAL 0.9.2
+### Requirements
 
-Update the wind mod to Build 019. Confirm that F10 shows 019. The core checks CDAL API 10 and the matching database before enabling wind scaling. For Adaptive, pair CDAL 0.9.2 with BSX and BSX.Lua 0.7.2, or CDAL 0.9.1 with the 0.7.1 pair. Manual works without BSX.
+- **All modes** need a working x64 ASI loader, Microsoft Visual C++ x64 runtime and [CDAL](https://www.nexusmods.com/crimsondesert/mods/4659) with API 10+, the required exports and the database matching your game executable.
+- **Adaptive** also needs Build 044's `bin64/BSX/plugins/KilroyWindWeather.dll` and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Pair CDAL 0.9.2 with both 0.7.2 components, or CDAL 0.9.1 with both at 0.7.1. Enable WorldReady and SnapshotProvider.
+- **Optional** [Crimson Mod Menu](https://www.nexusmods.com/crimsondesert/mods/4701) adds live settings and controller bindings. Use borderless or windowed mode for the HUD.
 
-**Choose one installation method.** The main Atmosphere ZIP is for manual or Vortex installation. For DMM, use the DMM Core and optional DMM Reader packages instead. You need an x64 ASI loader, the Microsoft Visual C++ x64 runtime and a matching CDAL database.
+## Your first minute in Pywel
 
-## Install or update with DMM 5.6.3
+1. Load a save outdoors. Press **F10** to check the mode and applied wind. A new Auto profile starts at 15% Manual and selects Adaptive when the first supported weather reading arrives. Upgrades keep your existing mode.
+2. Close F10 and tap **F7** or **F8**. Hold to repeat. The small slider shows the new setting and fades after release. Adaptive adjusts the calm baseline, so cloudy weather can still lift the target above it.
+3. Press **Ctrl+F10** to compare with the game's normal wind. Press again to return to your previous setting. Changes save automatically after you finish adjusting.
 
-1. Close the game and back up `bin64/KilroyDynamicWind.ini` outside the game folder. **Delete** removed this file in testing. Use **Disable** to turn off the core and keep your settings.
-2. If updating, disable the existing core first. In **Mods → Import**, select only the **DMM Core** ZIP. In **ASI Mods**, enable **KilroyDynamicWind** in the default `bin64` folder. This ASI needs no separate Mount step. Use only one core.
-3. If the core is already enabled, click **Newer version in your mods folder: update** in **ASI Mods** after importing the new ZIP. Import alone left Build 018 active in our upgrade test. Check that F10 shows Build 019 after launch.
-4. For Adaptive, manually merge the separate **DMM Reader** ZIP's `bin64` folder into the game root. Check for `bin64/BSX/plugins/KilroyWindWeather.dll`. Deleting the core leaves this reader in place.
+| Default key | Action |
+| --- | --- |
+| F7 / F8 | Lower / raise by five percentage points. Adjusting from Serenity or Vanilla selects Manual. |
+| F10 | Open or close the wind panel. |
+| Shift+F10 | Cycle Adaptive, Manual, Serenity and Vanilla. |
+| Ctrl+F10 | Compare with Vanilla and return. Follow the on-screen instructions if a settings backup is offered instead. |
+| Ctrl+Shift+F10 | Restore recommended wind and response settings with Auto. Keeps display preferences and bindings. |
+| F5 with Crimson Mod Menu | Change wind, response, hotkeys and HUD preferences. Save, then close the menu before using shortcuts. |
 
-**Check the result** in a playable outdoor area with the menu closed. Choose Manual and set 5%. F10 should show a 5% target and the applied value should settle at 5%. If the panel says Wind inactive, check the hint and the wind_blocker field in KilroyDynamicWind-report.txt. Include the build, CDAL version, API, database, hook status and native_calls when asking for help. A loading screen or an active override with Yield enabled can temporarily return wind to native strength.
+**Manual** holds your selected percentage. **Serenity** sets a gentle 8%. **Vanilla** returns to native strength. **Adaptive** responds to field weather and lets storms reach 100%. If usable field data disappears, Adaptive yields to native wind until it can resume.
 
-## Tune the wind
-In Crimson Mod Menu open F5, Kilroy's Dynamic Wind, **Response**. Set separate lifts for cloud, fog, rain and snow. A lift uses the remaining gap to native strength. With Calm at 10% and Rain at 50%, the rain target is 55%. Storm flags always target 100% in Adaptive. Snow includes blizzards, so leave it at 100% if you want native blizzard strength.
+![Compact slider shown while adjusting Adaptive Calm](docs/images/KDW-044-Adjustment.png)
 
-**Classic** preserves the previous response. **Steady** and **Cinematic** wait for a sustained weather change and ease out more slowly. Steady needs 0.5 seconds of consistent weather readings and Cinematic needs 1.25 seconds. A new storm flag bypasses this wait. F10 shows status. Ctrl+F10 compares to vanilla. If you began in Auto, the panel shows Resume Auto. Press Ctrl+F10 again to return, even after saving and reloading the comparison. In the INI use [Response] with Cloud=12, Fog=16, Rain=50, Snow=100, Pace=0 and Yield=0 for the defaults. Pace 1 selects Steady and 2 selects Cinematic.
+## Read the wind
 
-**Yield=1** returns wind to native while the updated reader reports an active weather override. This works across modes and depends on a fresh controller reading. It cannot detect every external mod. Keep the default if you prefer to apply your own curve to weather from other mods.
+F10 shows the last **60 seconds**. Teal shows the applied multiplier and dashed gold shows the target. A gap marks unavailable data. The percentage describes how much of the game's wind passes through the filter. It is independent of wind direction and physical speed.
 
-We tested DMM 5.6.3 file management on Windows in a disposable game folder. A separate manual installation with CDAL 0.9.2 reached 5% in Manual and 0% and 10% in sunny Adaptive conditions. Launching through DMM and other DMM versions remain untested.
+**Filter at open** takes a snapshot when the panel opens. Reopen F10 for a fresh reading. The graph keeps moving. Ordinary changes stay quiet. A confirmed fault can temporarily replace the graph with an explanation.
 
-## Startup
+In **F5 → Response**, try **Steady** for slower changes, **Follow cloud cover** for a gradual dry-weather response, or **Gust Guard** to soften sustained dry gusts. **Smart** lets Adaptive step aside for reported weather overrides. A game event can also cause an override.
 
-For a fresh installation, Auto starts with gentle wind at 15%. With the optional field-weather reader and a valid reading, it switches to Adaptive. A storm flag preserves full native gust strength. The game still sets gust timing, direction and weather. An existing installation opens with its saved manual strength or bypass selection.
+## Remove or roll back
 
-## Install with Vortex
+Close the game. Disable the managed core or remove `bin64/KilroyDynamicWind.asi`. Remove the separate Kilroy reader from `bin64/BSX/plugins` if installed. Leave shared loaders and frameworks in place. Restore the previous matching core and reader together with your saved INI to roll back.
 
-Close the game. In Vortex, manage Crimson Desert with the [Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Install the x64 ASI loader, Visual C++ x64 runtime and [CDAL 0.9.1 or 0.9.2](https://www.nexusmods.com/crimsondesert/mods/4659) with its matching database. For Adaptive, also install [matching BSX and BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660) for that CDAL release.
+[Report a problem](https://github.com/kilroy-abstergo/kilroys-dynamic-wind/issues) · [Source and build guide](BUILDING.md)
 
-1. If moving from a manual installation, close the game and move the existing Kilroy ASI and optional Kilroy weather DLL to a personal backup folder. Keep your KilroyDynamicWind.ini in bin64.
-2. Use **Install From File** on Vortex's Mods page and select the original ZIP. Choose **Core only** for Manual, Serenity and Vanilla, or **Core and Adaptive weather** to include the BSX reader.
-3. Enable the mod and deploy. Check that the core ASI is beside CrimsonDesert.exe in bin64. Adaptive also places KilroyWindWeather.dll under bin64/BSX/plugins.
-4. Load your save and press F10. On an upgrade, Shift+F10 selects Adaptive. If you later switch choices, reinstall the mod in Vortex and deploy again. To remove it, disable it and deploy. To return to the previous manual version, restore the files you backed up after disabling the managed copy.
-
-## Optional Crimson Mod Menu
-
-With Crimson Mod Menu 1.5.0 installed, open F5 (controller View + LB), choose **Kilroy's Dynamic Wind → Wind**, then **hold Space for half a second to save**. If you already pressed Esc, hold Space on the **Unsaved Changes** prompt. **Wind mode** offers Auto, Adaptive, Manual, Serenity and Vanilla. **Manual wind** adjusts the fixed strength. **Adaptive calm wind** adjusts the calm-weather baseline. Discard cancels uncommitted F5 changes. F7/F8 and the F10 panel use the same Kilroy settings. Switching Kilroy off in CMM suspends the wind adjustment and its HUD. Re-enable it to resume.
-
-The gold gust marks **Manual wind**. The sun above a breeze marks **Adaptive calm wind**. Both rows also have text labels.
-
-Open the **Hotkeys** tab to change any of the seven Kilroy shortcuts. Select a keyboard or controller row, activate it and press the key or button combination you want. You can leave a row unbound. Controller shortcuts start empty. Hold **Save** for half a second to apply your edits. Close F5 before trying a gameplay shortcut. One press of a controller wind shortcut changes strength by five percentage points.
-
-If two Kilroy actions share a shortcut, or a new binding uses Crimson Mod Menu's configured menu or wheel shortcut, Save restores your previous settings and shows a message in CMM 1.5.0. You can swap two shortcuts by editing both rows before saving. If a different mod uses the same shortcut, pick another combination in either mod. The Kilroy HUD updates its hints after a rebind.
-
-For an existing Kilroy install with a working ASI loader, close the game and put the author's **CrimsonModMenu.asi** beside KilroyDynamicWind.asi in bin64. Adaptive weather uses its normal BSX prerequisites. [Get the optional Crimson Mod Menu on Nexus](https://www.nexusmods.com/crimsondesert/mods/4701)
-
-## Install manually
-Close the game. In Steam choose Manage → Browse local files. The game folder contains `bin64`. Install an x64 ASI loader, the x64 Visual C++ runtime and CDAL 0.9.1 or 0.9.2 with its matching database. Use borderless or windowed mode for the desktop HUD. The inspected game executable was 1.0.0.4014. [CDAL on Nexus Mods](https://www.nexusmods.com/crimsondesert/mods/4659)
-
-1. **Updating?** Back up your existing `bin64/KilroyDynamicWind.asi` and, if present, `bin64/BSX/plugins/KilroyWindWeather.dll` outside the game folder. Keep your own `bin64/KilroyDynamicWind.ini`.
-2. **Core only.** Extract the ZIP and copy `bin64/KilroyDynamicWind.asi` into the game's existing `bin64`. If you previously used the optional reader, update it using the next step or remove the old Kilroy reader for a core-only installation.
-3. **Adaptive weather.** Install official BSX and BSX.Lua from the same release as CDAL using their standard WorldReady and SnapshotProvider settings. Merge the extracted `bin64` folder into the **game root**. This places the weather reader in `bin64/BSX/plugins/`. After upgrading, use Shift+F10 to select Adaptive. A fresh Auto install switches when the reader reports valid weather. [BSX and BSX.Lua on Nexus Mods](https://www.nexusmods.com/crimsondesert/mods/4660)
-4. **Settings.** A fresh install uses the built-in 15% default. To customize bindings before your first adjustment, copy `Examples/KilroyDynamicWind.ini` into `bin64` only if you have no Kilroy INI yet. Otherwise, edit your existing INI.
-5. **Undo.** Close the game and restore the Kilroy files you backed up. Remove any Kilroy binary added for the first time by this update. Keep your INI and shared loaders and dependencies.
-
-## Controls
-| Key | Action |
-|---|---|
-| F10 | Open or close the click-through status and controls panel |
-| Shift+F10 | Cycle Adaptive, Manual, Serenity and Vanilla |
-| Ctrl+F10 | Instant Vanilla comparison, press again to resume the previous mode |
-| F7 / F8 | Change strength in 5-point steps. Hold to repeat. Adaptive adjusts the calm preference. Adjusting in Serenity or Vanilla selects Manual |
-| F9 | Reload settings and refresh the local diagnostic report |
-| Ctrl+Shift+F10 | Restore recommended wind mode and strength; retain your hotkeys and display settings |
-
-Manual applies your chosen 0–100%. Serenity uses 8%. Vanilla applies the original signal immediately. Adaptive uses the game's field weather mask. Clear weather uses your calm preference, cloud and fog allow slightly stronger wind, and rain increases it further. At default settings, storm, snow and wind-only readings target native strength. Unknown or stale readings while Adaptive is selected return to native. The large HUD value is the currently applied percentage. The bar shows applied strength, the triangle marks the target, and the Adaptive card lists your independent calm preference. Select Adaptive with Shift+F10. Its field icon changes with the observed weather.
-
-The quick HUD fades after adjustments. The F10 panel stays open until closed or the game loses focus. Change bindings in `[Hotkeys]`. Use Ctrl, Alt or Shift combinations or NONE to disable an action. A legacy stock F10 toggle moves to Ctrl+F10. Existing custom bindings take priority if one uses F10. The optional BSX Overlay has its own F10 when enabled; leave it off or remap one of the two.
-
-## Diagnostics
-In Adaptive mode the F10 panel explains how the reported weather affects the target. For example, rain moves it halfway from your calm preference to full strength. A storm targets full strength.
-
-Beside the ASI in `bin64` are `KilroyDynamicWind.log`, `KilroyDynamicWind-report.txt` and `KilroyDynamicWind-report.json`. Include the TXT or JSON report when requesting support. The reports contain local session status and recent issue codes. Review raw logs before sharing them. Set `[Diagnostics] Level=DEBUG` or `TRACE` for more detail. Normal logging is INFO. Logs rotate at 512 KiB with two backups. All reporting is local.
-
-See KNOWN_ISSUES.md for display, weather and compatibility limits. Kilroy directed design and testing. OpenAI Codex generated implementation, tests, HUD artwork and documentation. The two third-party runtimes are distributed by their maintainers. The project retains its MIT license for Kilroy's code and the included CDAL notices for SDK material.
-
-## Source and testing
-
-See [validation](VALIDATION.md), [known issues](KNOWN_ISSUES.md) and the [license](LICENSE). The versioned source ZIP and its SHA-256 file identify this release. The game, ASI loader and CDAL runtime are distributed separately.
+Made by Kilroy. OpenAI Codex assisted with implementation, artwork, testing and documentation. Original work is licensed under the [MIT License](LICENSE). Third-party notices are included.

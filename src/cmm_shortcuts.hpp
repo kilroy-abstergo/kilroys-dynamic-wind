@@ -3,6 +3,7 @@
 #include "cmm_sdk/crimson_mod_menu_api.h"
 #include <optional>
 #include <cstring>
+#include <utility>
 
 namespace kilroy {
 inline constexpr char shortcutTab[]="Hotkeys";
@@ -56,8 +57,17 @@ class MenuShortcuts {
     using Draft=std::array<std::optional<std::string>,2*ActionCount>;
     ShortcutProfile current_;
     Draft draft_{};
+    std::array<uint64_t,2*ActionCount> draftRevision_{}, reloadRevision_{};
     std::optional<ShortcutProfile> pending_;
+    std::array<bool,2*ActionCount> invalid_{}, savedFields_{};
     bool repair_=false;
+    static std::string conflict(const ShortcutProfile& next){
+        for(size_t i=0;i<ActionCount;++i) for(size_t j=0;j<i;++j) {
+            if(chord_equal(next.keys[i],next.keys[j]) || (!next.pads[i].empty() && next.pads[i]==next.pads[j]))
+                return std::string(shortcutTitles[j])+" and "+shortcutTitles[i]+" share a shortcut.";
+        }
+        return {};
+    }
 public:
     bool refresh=false;
     std::string notice;
@@ -76,7 +86,7 @@ public:
         static const auto defaultLabels=[]{
             std::array<std::string,ActionCount> result{};
             const auto keys=default_bindings();
-            for(size_t i=0;i<ActionCount;++i) result[i]=binding_text(keys[i].label);
+            for(size_t i=0;i<ActionCount;++i) if(keys[i].key)result[i]=binding_text(keys[i].label);
             return result;
         }();
         const auto& base=pending_ ? *pending_ : current_;
@@ -101,52 +111,92 @@ public:
         sections[1]={"Controller","Controller",rows.data()+ActionCount,ActionCount};
         out={sections.data(),allowPads?2u:1u};
     }
-    bool edited(const char* key,const CrimsonSettingValue* value) {
+    bool edited(const char* key,const CrimsonSettingValue* value,bool allowPads) {
         const int i=index(key);
-        if(i<0 || !value || value->type!=CRIMSON_VALUE_STRING || !value->str_val) return false;
+        if(i<0 || (!allowPads && i>=int(ActionCount)))return false;
+        ++draftRevision_[i];
+        invalid_[i]=!value || value->type!=CRIMSON_VALUE_STRING || !value->str_val ||
+                    strnlen(value->str_val,256)>=256;
+        if(invalid_[i]){draft_[i].reset();return false;}
         draft_[i]=value->str_val;
         return true;
     }
-    void reset() {
+    void reset(bool allowPads) {
+        invalid_={};
         const auto defaults=default_bindings();
         for (size_t i=0;i<ActionCount;++i) {
-            draft_[i]=binding_text(defaults[i].label);
-            draft_[ActionCount+i]=std::string{};
+            ++draftRevision_[i];
+            draft_[i]=defaults[i].key?binding_text(defaults[i].label):std::string{};
+            if(allowPads) {
+                ++draftRevision_[ActionCount+i];
+                draft_[ActionCount+i]=std::string{};
+            }
         }
     }
-    void discard(){draft_={};}
-    bool dirty() const {for (const auto& field:draft_) if(field) return true; return false;}
-    void snapshot(const CrimsonModConfigEntry& entry) {
-        const int i=index(entry.item_key);
-        if (i>=0 && draft_[i]) edited(entry.item_key,&entry.value);
+    void mark_reload(){reloadRevision_=draftRevision_;}
+    void finish_reload(){
+        for(size_t i=0;i<draft_.size();++i)if(draftRevision_[i]==reloadRevision_[i]){
+            draft_[i].reset();invalid_[i]=false;
+        }
     }
-    bool save(const MenuChords& reserved) {
-        if (!dirty()) return true;
+    void discard(){draft_={};invalid_={};}
+    bool invalid() const {return std::any_of(invalid_.begin(),invalid_.end(),[](bool v){return v;});}
+    bool dirty() const {for (const auto& field:draft_) if(field) return true; return false;}
+    bool snapshot(const CrimsonModConfigEntry& entry,bool allowPads,std::array<bool,2*ActionCount>& seen) {
+        const int i=index(entry.item_key);
+        if(i<0 || !draft_[i])return true;
+        if(seen[i])return entry.value.type==CRIMSON_VALUE_STRING && entry.value.str_val &&
+            !std::strncmp(entry.value.str_val,draft_[i]->c_str(),draft_[i]->size()+1);
+        seen[i]=true;
+        return edited(entry.item_key,&entry.value,allowPads);
+    }
+    void forget_edits() {
+        discard(); pending_.reset(); savedFields_={}; notice.clear(); refresh=true;
+    }
+    Draft take_draft(){return std::exchange(draft_,Draft{});}
+    bool save(const MenuChords& reserved,const Draft& batch) {
         auto next=pending_.value_or(current_);
         auto reject=[&](std::string message) {
-            notice=std::move(message); draft_={}; refresh=true; return false;
+            notice=std::move(message); refresh=true; return false;
         };
         for (size_t i=0;i<ActionCount;++i) {
-            if (const auto& value=draft_[i]) {
+            if (const auto& value=batch[i]) {
                 const std::wstring wide(value->begin(),value->end());
                 if (!parse_hotkey(wide.empty()?L"NONE":wide,next.keys[i]))
                     return reject(std::string(shortcutTitles[i])+": unsupported keyboard shortcut.");
+                if (i==Reload && retired_reload(next.keys[i]))
+                    return reject("Reload is optional. Clear the binding or choose a different key.");
                 if (!(next.keys[i]==current_.keys[i]) && reserved.owns(next.keys[i]))
                     return reject(std::string(shortcutTitles[i])+": that key opens Crimson Mod Menu or its wheel.");
             }
-            if (const auto& value=draft_[i+ActionCount]) {
+            if (const auto& value=batch[i+ActionCount]) {
                 auto& pad=next.pads[i];
                 if (!normalize_pad(*value,pad)) return reject(std::string(shortcutTitles[i])+": unsupported controller shortcut.");
                 if (!pad.empty() && pad!=current_.pads[i] && (pad==reserved.padToggle || pad==reserved.padWheel))
                     return reject(std::string(shortcutTitles[i])+": that combination opens Crimson Mod Menu or its wheel.");
             }
         }
-        for(size_t i=0;i<ActionCount;++i) for(size_t j=0;j<i;++j) {
-            if (chord_equal(next.keys[i],next.keys[j]) || (!next.pads[i].empty() && next.pads[i]==next.pads[j]))
-                return reject(std::string(shortcutTitles[j])+" and "+shortcutTitles[i]+" share a shortcut.");
-        }
-        pending_=std::move(next); draft_={}; notice.clear(); refresh=true;
+        if(auto issue=conflict(next);!issue.empty())return reject(std::move(issue));
+        for(size_t i=0;i<batch.size();++i)if(batch[i])savedFields_[i]=true;
+        pending_=std::move(next); notice.clear(); refresh=true;
         return true;
+    }
+    // A disk reload may have completed after Save but before the worker's
+    // next sync. Preserve every unedited key from that new profile.
+    bool same_controls(const Settings& cfg) const {
+        return current_.keys==cfg.keys && current_.pads==cfg.pads && repair_==!cfg.bindingsOK;
+    }
+    bool merge_profile(const Settings& cfg) {
+        if(!pending_ || !cfg.valid || same_controls(cfg))return true;
+        for(size_t i=0;i<ActionCount;++i){
+            if(!savedFields_[i])pending_->keys[i]=cfg.keys[i];
+            if(!savedFields_[i+ActionCount])pending_->pads[i]=cfg.pads[i];
+        }
+        auto issue=cfg.bindingsOK ? conflict(*pending_) : "Check the updated INI shortcuts before saving.";
+        if(issue.empty())return true;
+        pending_.reset();savedFields_={};refresh=true;
+        notice=std::move(issue);
+        return false;
     }
     bool sync(Settings& cfg) {
         bool changed=false;
@@ -154,16 +204,17 @@ public:
             changed=!(pending_->keys==cfg.keys) || pending_->pads!=cfg.pads || !cfg.bindingsOK;
             cfg.keys=std::move(pending_->keys); cfg.pads=std::move(pending_->pads); cfg.bindingsOK=true;
         }
-        pending_.reset();
+        pending_.reset();savedFields_={};
         if(!cfg.valid) discard();
-        if (!(current_.keys==cfg.keys) || current_.pads!=cfg.pads || repair_!=!cfg.bindingsOK) {
+        if (!same_controls(cfg)) {
             current_.keys=cfg.keys; current_.pads=cfg.pads; repair_=!cfg.bindingsOK; refresh=true;
         }
         return changed;
     }
     bool matches_pad(size_t action,const char* binding) const {
         constexpr std::string_view prefix="Gamepad:";
-        if (!binding || std::strncmp(binding,prefix.data(),prefix.size())) return false;
+        if (action>=ActionCount || !binding || std::strncmp(binding,prefix.data(),prefix.size())) return false;
+        if (pending_ && pending_->pads[action]!=current_.pads[action]) return false;
         std::string normalized;
         return normalize_pad(binding+prefix.size(),normalized) && !normalized.empty() && normalized==current_.pads[action];
     }

@@ -1,12 +1,56 @@
+#ifdef CHECK_V4
+#include "../src/switch_state.hpp"
+constexpr auto expected=4;
+#else
+constexpr auto expected=3;
+#endif
 // Test-only stand-in for the core. Built in a separate fixture directory.
-static unsigned calls;
-extern "C" __declspec(dllexport) void KilroyPublishWorldV1(unsigned, unsigned) { ++calls; }
-extern "C" __declspec(dllexport) unsigned ReceivedCalls() { return calls; }
-
-#ifdef CHECK_V2
-static unsigned kind=0; // 1 = live, 2 = unavailable, 3 = unexpected state
-extern "C" __declspec(dllexport) void KilroyPublishWorldV2(unsigned mask,unsigned state,unsigned valid,unsigned count){
-    ++calls;kind=(mask==17 && state==1 && valid && count==3)?1:state==2&&!mask&&!valid&&!count?2:3;
+static unsigned calls, mask, state, ctrl, count, version;
+extern "C" __declspec(dllexport) void KilroyPublishWorldV1(unsigned m,unsigned s) {
+    ++calls;version=1;mask=m;state=s;ctrl=count=0;
 }
-extern "C" __declspec(dllexport) unsigned ReceivedKind(){return kind;}
+extern "C" __declspec(dllexport) unsigned ReceivedCalls() { return calls; }
+extern "C" __declspec(dllexport) int Received(unsigned m,unsigned s,unsigned c,unsigned n) {
+#ifdef CHECK_V2
+#ifdef CHECK_V3
+    return version==expected && mask==m && state==s && ctrl==c && count==n;
+#else
+    return version==2 && mask==m && state==s && ctrl==c && count==n;
+#endif
+#else
+    return version==1 && mask==m && state==s && !ctrl && !count;
+#endif
+}
+#ifdef CHECK_V3
+static float lastCover;
+static unsigned long long lastStamp;
+extern "C" __declspec(dllexport) void KilroyPublishWorldV3(unsigned m,unsigned s,unsigned c,unsigned n,float value,unsigned long long stamp){
+    ++calls;version=3;mask=m;state=s;ctrl=c;count=n;lastCover=value;lastStamp=stamp;
+}
+extern "C" __declspec(dllexport) int SkyMatches(float value,unsigned long long ceiling){
+    return version==expected && lastCover==value && lastStamp && lastStamp<=ceiling;
+}
+#endif
+#ifdef CHECK_V2
+extern "C" __declspec(dllexport) void KilroyPublishWorldV2(unsigned m,unsigned s,unsigned c,unsigned n){
+    ++calls;version=2;mask=m;state=s;ctrl=c;count=n;
+}
+#endif
+
+#ifdef CHECK_V4
+using namespace kilroy;
+static Gate lastGate=Gate::Normal;
+extern "C" __declspec(dllexport) unsigned ReceivedGate(){return unsigned(lastGate);}
+extern "C" __declspec(dllexport) Gate __cdecl KilroySwitchSampleV1(
+    SwitchStability* chain,unsigned long long now,unsigned long long generation,SwitchReading* s){
+    auto g=chain->confirm(now,generation,20,10,now);
+    if(g!=Gate::Change)return g;
+    *s={16,1,0,.25f};return Gate::Recovered;
+}
+extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned m,unsigned s,unsigned c,unsigned n,
+        float cover,unsigned long long stamp,Gate g){
+    KilroyPublishWorldV3(m,s,c,n,cover,stamp);
+    lastGate=g;
+    version=(m==16 && s==1 && g!=Gate::Recovered)?0:4;
+}
 #endif

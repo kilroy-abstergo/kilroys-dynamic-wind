@@ -1,26 +1,32 @@
-# Build Kilroy's Dynamic Wind 1.3.13 on Windows
+# Build from source
 
-Use the source archive for Build 019 or check out tag `v1.3.13`. Work in a new writable folder, separate from the game.
+Use Windows x64 with MSVC, the Windows SDK, the x64 assembler and the resource compiler. The command build uses the bundled HUD artwork generator. No game installation is required to build or run the offline tests.
 
-1. Install Visual Studio with MSVC x64 C++ tools, MASM and a Windows SDK. The release was checked with Visual Studio 18.
-2. Extract the [CDAL 0.9.2 SDK](https://github.com/cdal-dev/CDAL/releases/tag/v0.9.2) separately. Its root must contain `include/cdal/cdal.hpp`, `lib/cdal.lib` and `bsx/include`.
-3. Open the x64 Native Tools Command Prompt in the project root and set `CDAL_SDK` to that root. Run the commands below with your own SDK path.
+1. Obtain the official [CDAL SDK](https://github.com/cdal-dev/CDAL) with the matching BSX headers. The release build used the 0.9.2 SDK. The expected tree contains `include/cdal/cdal.hpp`, `lib/cdal.lib` and `bsx/include/bsx/world.h`.
+2. Extract the source in a writable directory. Open an **x64 Native Tools Command Prompt** there and point `CDAL_SDK` at the SDK root.
+3. Run the command build.
 
 ```bat
-set "CDAL_SDK=C:\SDKs\CDAL-0.9.2"
+set "CDAL_SDK=C:\SDK\CDAL"
 build.cmd
 ```
 
-The script builds `build\KilroyDynamicWind.asi` and `build\KilroyWindWeather.dll`, then runs offline tests. It does not install files into Crimson Desert. Run it without arguments. The SDK itself is distributed separately.
+The build produces `build\KilroyDynamicWind.asi` and `build\KilroyWindWeather.dll`. It also builds local test fixtures, including substitute ASIs in reader test subfolders. Only the two files directly inside **build** are mod binaries. Never copy a fixture directory into the game.
 
 ## Alternative CMake build
 
-CMake 3.28+ and Ninja can run a smaller test suite from the same prompt.
+Use CMake 3.28 or later with Ninja from the same prompt.
 
 ```bat
-cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build-cmake
 ctest --test-dir build-cmake --output-on-failure
 ```
 
-The core uses CDAL API 10 and checks the matching game database at runtime. The weather reader uses the BSX SDK headers. See [validation](VALIDATION.md) for tested versions. The release archive checksums cover the published files. Recompilation may change timestamps and binary hashes.
+Use `build.cmd` for the separate four-version reader lifecycle tests. To replay a synthetic day after the command build, run `build\worker-tests.exe --day 4014`. The test uses temporary files and synthetic inputs. It does not launch the game.
+
+## Sources
+
+The environmental wind filter lives in `src/KilroyDynamicWind.cpp` and the x64 thunk. The reader in `src/weather_bridge.cpp` publishes field snapshots for Adaptive. The worker handles settings, transitions, fault confirmation and HUD rendering. The public read-only interface is in `src/kilroy_wind_api.h` with examples under `examples/`.
+
+Keep the original MIT license and the notices in `licenses/` when redistributing. CDAL, BSX and the game are separate dependencies.

@@ -97,6 +97,13 @@ constexpr SliderPixels slider_pixels(const char (&mask)[sliderIconSize*sliderIco
         pixels[i*4+1]=static_cast<uint8_t>(223-40*y/sliderIconSize);
         pixels[i*4+2]=static_cast<uint8_t>(157-55*y/sliderIconSize);
         pixels[i*4+3]=static_cast<uint8_t>((mask[i]-'A')*17);
+        // Pair the existing weather silhouettes with small enamel stars.
+        const int x=int(i%sliderIconSize);
+        const int dx=x<6?6-x:x-6, dy=y<6?6-int(y):int(y)-6;
+        if(3*dx+2*dy<=9 && mask[i]=='A'){
+            pixels[i*4]=140;pixels[i*4+1]=243;pixels[i*4+2]=232;
+            pixels[i*4+3]=(3*dx+2*dy<=7)?255:142;
+        }
     }
     return pixels;
 }

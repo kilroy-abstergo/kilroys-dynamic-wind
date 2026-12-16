@@ -9,6 +9,13 @@ struct WindFeed {
     SRWLOCK lock=SRWLOCK_INIT;
     KilroyWindV1 latest{};
     uint64_t fieldAt=0; // Same lock as latest. Private, never part of V1.
+    // A clock collision has no coherent V1 representation. Retire the
+    // last publication atomically until the next unambiguous update.
+    void invalidate() noexcept {
+        AcquireSRWLockExclusive(&lock);
+        latest={};fieldAt=0;
+        ReleaseSRWLockExclusive(&lock);
+    }
     void update(uint64_t now,const WindDisplay& v,WeatherSample sample,Response command,float factor) noexcept {
         const bool live=v.field.status==FieldStatus::Live;
         const bool ctrl=live && sample.hasController;
