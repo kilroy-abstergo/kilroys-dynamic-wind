@@ -1,17 +1,30 @@
-# Wind controls and weather response
+# Tuning the wind
 
-| Mode | Behavior |
-| --- | --- |
-| Auto | A fresh profile starts at 15% and uses Adaptive when a valid field reading arrives. |
-| Manual | One fixed percentage with the game's gust timing. |
-| Adaptive | Clear weather uses your baseline. Weather lifts increase the target towards native wind. |
-| Serenity | A fixed 8% breeze. |
-| Vanilla | Native wind. Press Ctrl+F10 again to resume the previous mode. |
+Start with **Auto** and load outdoors. On a fresh installation it uses 15% Manual until the reader reports a supported weather type. To choose a fixed strength, select Manual and use F7 or F8. To let storms build naturally from a calmer baseline, select Adaptive.
 
-With the optional Crimson Mod Menu installed, use F5 to open Wind, Response or Hotkeys. Hold Space on Save for half a second.
+## Three settings worth trying
 
-Response changes the remaining gap to full wind. A calm baseline of 10% and a rain lift of 50% give a 55% rain target. Choose Classic, Steady or Cinematic for transitions. Storm flags still target full strength in Adaptive.
+- **A gentler afternoon**. Set Adaptive Calm to 10%. With the default 12% Cloud lift, a cloudy reading targets about 21%. This is expected. The lift acts on the remaining 90 percentage points.
+- **A longer transition**. Choose Steady or Cinematic in Response. Classic, Steady and Cinematic normally wait for 0.25, 0.5 and 1.25 seconds of consistent readings before accepting a changed weather target. Storms can interrupt that wait.
+- **Room for another weather controller**. Choose Smart to yield in Adaptive, Keep scaling to retain the multiplier or Use native wind to yield in every mode while a fresh override is reported. The override count cannot identify its owner.
 
-The optional controller handoff depends on the reader seeing a reported override. Keep only one direct wind modifier enabled.
+## Optional response controls
 
-See the [controls and install guide](README.md) for details. The [read-only API example](examples/read_wind.cpp) shows how other mods can consume a current wind reading.
+Open **F5 → Kilroy's Dynamic Wind → Response** and save your changes. Without the optional menu, edit your existing INI with the game closed. These values belong in `[Response]`.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `FollowClouds` | 0 | Set to 1 to ease between Calm and the Cloud lift limit using valid dry-weather cloud readings. |
+| `WindOnly` | 100 | Lower the target for a pure wind flag. Dust storms can share that flag. |
+| `GustGuard` | 0 | Soften sustained dry gusts using recent native wind samples. Try 50 first. |
+| `Breeze` | 0 | Allow gentle lulls in clear weather. |
+| `CloudGust` | 0 | Add a short response to a rising dry cloud front when FollowClouds is enabled. |
+| `RainGust` | 0 | Add a brief lift when dry weather gives way to confirmed rain with FollowClouds enabled. |
+
+Wind-only lift, Gust Guard, Breeze and the two gust amounts range from 0 to 100. The last four controls start disabled. A storm flag still requests native strength.
+
+## HUD
+
+Choose a detailed or wide landscape layout. F10 shows 60 seconds of target and applied wind. The filter row records the reading when the panel opens. Other values continue updating. The optional F5 menu includes scale, position, opacity and animation controls. Open F10 before previewing layout changes.
+
+In `[HUD]`, set `StartupBanner=0` to skip **Initializing**. Keep `Enabled=1` and opacity above zero to see warnings.

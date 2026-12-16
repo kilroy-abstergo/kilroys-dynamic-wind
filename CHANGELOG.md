@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.8.38 · Build 044
+
+### Since the Living HUD release on Nexus
+
+- Added a 60-second timeline to both F10 layouts. Teal tracks the applied multiplier. Dashed gold shows the target. Event markers help explain gaps and handoffs.
+- Added Smart override handling for Adaptive, output checks against paired wind readings, and automatic checks for recovery after an interruption.
+- Added a fallback for a stalled character handoff on game executable 1.0.0.4014. Loads, death and cutscenes keep their protections.
+- Eased large drops when returning from travel, a switch or a storm. A new storm can still interrupt the return immediately.
+- Added optional Wind-only lift and Gust Guard. Improved behaviour when cloud readings fluctuate or a frame is delayed.
+- Restored compact feedback for manual adjustments. Kept the filter snapshot steady. Reduced startup and routine notifications. Confirmed warnings remain readable and repeated short faults can produce a single alert.
+- Added diagnostics for a ready world with an unavailable weather provider, and for an installed reader that never sends frames.
+
+### For players upgrading from the previous GitHub release
+
+- Build 035 introduced the illustrated Living HUD with detailed and wide layouts, configurable placement, scale, opacity, quality and effects.
+- Adaptive gained optional dry-weather cloud tracking, a sunny breeze, a cloud-front response and a rain-arrival gust.
+- Settings gained a checked recovery copy. The factory Reload shortcut is now unassigned. Existing custom bindings can be reviewed in the Hotkeys tab.
+
+## 1.5.29 · Build 035 · Nexus
+
+The Living HUD release brought the updated artwork, layout controls and weather response options to Nexus. See the [Build 044 guide](README.md) for current installation instructions.
+
 ## 1.3.13 · Build 019 · 13 December 2026
 
 - Fixed the CDAL 0.9.2 version check that could leave wind at 100% with KDW-E201. CDAL 0.9.1 remains supported.
