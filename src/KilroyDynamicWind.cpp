@@ -19,6 +19,7 @@ static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates bef
 #include "weather_trace.hpp"
 #include "wind_alerts.hpp"
 #include "wind_drive.hpp"
+#include "adaptive_rise.hpp"
 #include "wind_input.hpp"
 #include "switch_4014.hpp"
 
@@ -32,6 +33,9 @@ WindFeed feed;
 struct State {
     Front front;
     WindDrive drive;
+    DryRise rise;
+    EditWindow editWindow;
+    uint64_t riseHits=0;
     WeatherSample observation;
     unsigned switchCount=0;
     Gate lastGate=Gate::Normal;
@@ -102,7 +106,12 @@ void log(const char* format,...){
     else if(msg.rfind("HUD PRESENT",0)==0)event(Level::Debug,"HUD","KDW-D302",msg);
     else event(Level::Info,"COMPAT","KDW-I203",msg);
 }
-void publish_factor(){if(!g_state || !g_state->ready||!g_state->cfg.valid)g_kilroy_factor.store(1);}
+void native_filter() noexcept {
+    g_kilroy_rise_limit.store(DryRise::open);
+    g_kilroy_peak_input.store(0);
+    g_kilroy_factor.store(1);
+}
+void publish_factor(){if(!g_state || !g_state->ready||!g_state->cfg.valid)native_filter();}
 void queue_save(uint64_t now){
     auto& s=*g_state;
     // A real edit always takes precedence over passive shortcut repair.
@@ -288,7 +297,9 @@ bool service_save(uint64_t now,bool held){
 // immediately by Reload must go through the same conflict guard as slider taps.
 bool consume_menu(WindMenu& menu,uint64_t now){
     auto& s=*g_state;
+    const auto prior=s.cfg.wind;
     if(!menu.sync(s.cfg,s.providerSeen))return false;
+    s.drive.edit.observe(prior,s.cfg.wind);
     if(menu.shortcuts_changed()){
         s.keysLoaded=true;
         s.hud.bindings(hud_bindings(s.cfg.keys,s.cfg.pads,s.controllerHints),s.cfg.keysOn);
@@ -439,6 +450,8 @@ ReportPair capture_report(){
     add("hud_recoveries",std::to_string(s.monitor.recoveries));
     const auto& meter=s.monitor.meter;
     add("wind_sample_status",signal_name(meter.state));
+    add("adaptive_input_softened_samples",std::to_string(s.rise.limited));
+    add("adaptive_input_softening",s.rise.easing?"yes":"no");
     add("measured_input",meter.ratio>=0?std::to_string(meter.input):"unavailable");
     add("measured_output",meter.ratio>=0?std::to_string(meter.output):"unavailable");
     add("measured_ratio",meter.ratio>=0?std::to_string(meter.ratio):"unavailable");
@@ -530,7 +543,7 @@ void sample_health(uint64_t now=GetTickCount64()){
     if(now<s.lastHealthPair || now-s.lastHealthPair>1500)s.healthy=s.invalid=0;
     s.lastHealthPair=now;
     s.lastHits=hits;auto pair=unpack_pair(g_kilroy_sample.load());
-    s.monitor.meter.read(pair[0],pair[1],g_kilroy_factor.load(),now);
+    s.monitor.meter.read(pair[0],pair[1],g_kilroy_factor.load(),now,g_kilroy_rise_limit.load());
     bool ok=std::isfinite(pair[0])&&std::isfinite(pair[1])&&pair[0]>=0&&pair[1]>=0&&pair[1]<=pair[0]+0.0001f;
     if(ok){s.invalid=0;s.healthy=std::min(s.healthy+1,3u);}
     else{s.healthy=0;s.invalid=std::min(s.invalid+1,3u);}
@@ -604,7 +617,26 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     const double dt=s.lastTick && now>=s.lastTick?double(now-s.lastTick)/1000.0:0.0;
     const float previousFactor=g_kilroy_factor.load();
     const bool missedPause=w.history.lastPause!=s.observation.history.lastPause;
+    const bool edited=s.drive.edit.requested;
     const float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause);
+    const auto hits=g_kilroy_hits.load(std::memory_order_relaxed);
+    const bool advanced=hits!=s.riseHits;
+    s.riseHits=hits;
+    const auto pair=advanced?unpack_pair(g_kilroy_sample.load(std::memory_order_relaxed)):std::array<float,2>{};
+    const bool continuous=live && !command.bypass && !missedPause && now>=s.lastTick && dt<=.2 &&
+        w.gate==s.observation.gate && w.history.fieldBreak==s.observation.history.fieldBreak &&
+        !monitor.meter.mismatch && c.wind.mode==Mode::Adaptive;
+    const bool dry=w.mask!=0 && !(w.mask & ~(32u|16u|8u));
+    const bool dryFront=s.front.current==Weather::Sunny || s.front.current==Weather::Cloudy ||
+                        s.front.current==Weather::Fog;
+    const auto oldLimit=s.rise.limit;
+    // Keep the last pair intact for health checks. The worker's high sample
+    // lets a sustained gust pass even when a second caller returns zero.
+    const float peak=advanced?g_kilroy_peak_input.exchange(0.f,std::memory_order_relaxed):0.f;
+    s.rise.observe(now,continuous && dry && dryFront && c.wind.curve.gustGuard==0,
+                   advanced,std::max(pair[0],peak));
+    if(g_kilroy_rise_limit.load(std::memory_order_relaxed)!=s.rise.limit)
+        g_kilroy_rise_limit.store(s.rise.limit,std::memory_order_release);
     if(previousFactor!=applied)g_kilroy_factor.store(applied,std::memory_order_release);
     // A complete pause can be shorter than a worker tick. Do not carry
     // confirmation across travel, a change of mode or a native handoff.
@@ -622,6 +654,21 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     view.yielding=operational && (checking || yielding(c.wind,w,now));
     view.checkingOverride=operational && checking;
     view.transition=s.front.pending!=s.front.current;
+    auto& trace=s.editWindow;
+    if(!continuous)trace={};
+    else if(s.diag.minimum<=Level::Info){
+        if(edited)trace.start_edit(now);
+        if(trace.observe(now,advanced && !edited,pair[0],pair[1],pair[0]>oldLimit)){
+            std::ostringstream out;
+            out<<weather_event(view)<<" calm="<<view.preference<<"% window_ms="<<(now-trace.start)
+               <<" paired_samples="<<trace.samples;
+            if(trace.samples)out<<" input_range="<<trace.low<<".."<<trace.high
+                <<" output_range="<<trace.outLow<<".."<<trace.outHigh<<" softened="<<trace.clipped
+                <<" session_softened="<<s.rise.limited;
+            event(Level::Info,"WIND","KDW-I405",out.str());
+            trace.next(now);
+        }
+    }
     if(view.mode==Mode::Adaptive || view.automatic)view.weather_hint=reader_advice(reader).brief;
     describe_sky(view,c.wind,s.front,w);
     s.weatherTrace.observe(s.diag.minimum==Level::Trace,now,w,c.wind,s.front,command,applied,checking);
@@ -747,7 +794,7 @@ DWORD WINAPI start(LPVOID){
             const bool enabled=menu.enabled(now);
             if(enabled!=s.menuEnabled){
                 s.menuEnabled=enabled;
-                if(!enabled)g_kilroy_factor.store(1);
+                if(!enabled)native_filter();
                 s.panel=false;s.hud.dismiss();s.reportPending=true;
             }
             if(!game && s.panel){s.panel=false;s.hud.dismiss();}
@@ -798,6 +845,7 @@ DWORD WINAPI start(LPVOID){
                 else if(pressed[Toggle]){compare_native(c,s.providerSeen);change=true;}
                 else if(pressed[Less]!=pressed[More] && s.ready){
                     auto prev=c.wind;adjust(c.wind,pressed[More]?1:-1);
+                    s.drive.edit.observe(prev,c.wind);
                     change=prev.mode!=c.wind.mode||prev.manual!=c.wind.manual||prev.calm!=c.wind.calm;
                     if(change){++s.adjustments;c.automatic=false;}
                 }
@@ -852,7 +900,7 @@ DWORD WINAPI start(LPVOID){
             service_reports(s,s.reportWriter,GetTickCount64());
             Sleep(game?16:100);
         }
-    }catch(...){g_kilroy_factor.store(1);if(g_state){g_state->ready=false;g_state->hud.hide();event(Level::Critical,"BOOT","KDW-C001","worker stopped; native fallback");}}
+    }catch(...){native_filter();if(g_state){g_state->ready=false;g_state->hud.hide();event(Level::Critical,"BOOT","KDW-C001","worker stopped; native fallback");}}
     return 0;
 }
 bool in_game_process() {
