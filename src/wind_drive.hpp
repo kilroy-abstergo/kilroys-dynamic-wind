@@ -70,11 +70,52 @@ struct GustGuard {
     }
 };
 
+// Only a deliberate change of Adaptive Calm gets the short response. Weather
+// transitions keep their own pace, including a new target during the edit.
+struct AdaptiveEdit {
+    bool requested=false,active=false;
+    float destination=0;
+    uint64_t started=0;
+    void observe(const WindSettings& before,const WindSettings& after) noexcept {
+        if(before.mode==Mode::Adaptive && after.mode==Mode::Adaptive &&
+           valid_factor(before.calm) && valid_factor(after.calm) && before.calm!=after.calm)
+            requested=true;
+    }
+    float follow(float current,float normal,const Front& f,Response cmd,double dt,bool interrupt) noexcept {
+        const bool edited=requested;
+        requested=false;
+        if(interrupt || cmd.bypass || f.mode!=Mode::Adaptive || f.current==Weather::Storm ||
+           f.current==Weather::Unknown || !valid_factor(current) || !valid_factor(cmd.target) ||
+           !std::isfinite(dt) || dt<0 || dt>.25){
+            active=false;
+            return normal;
+        }
+        if(edited){
+            active=true;started=f.last;destination=cmd.target;
+        }
+        if(!active)return normal;
+        if(f.last<started || f.last-started>1500 || std::abs(destination-cmd.target)>.005f){
+            active=false;
+            return normal;
+        }
+        if(dt==0)return current;
+        // Follow held 5-point steps without accumulating seconds of lag. Limit
+        // the travel on a late frame and ease the final few points into place.
+        const double elapsed=std::min(dt,.05);
+        const double distance=double(cmd.target)-current;
+        const double step=std::min(2.5*elapsed,std::abs(distance)*-std::expm1(-elapsed/.055));
+        const float next=float(current+std::copysign(step,distance));
+        if(std::abs(next-cmd.target)<.001f){active=false;return cmd.target;}
+        return next;
+    }
+};
+
 // Elapsed time belongs to the command that actually ran. A new observation
 // cannot safely be extrapolated across a worker hitch. Never defer a bypass
 // or hide the existing >2 s fail-open behaviour from Front::apply.
 struct WindDrive {
     GustGuard guard{};
+    AdaptiveEdit edit{};
     uint64_t limited=0,episodes=0;
     double skipped=0;
     float previousTarget=1;
@@ -87,6 +128,7 @@ struct WindDrive {
         // Keep the target and wind model intact. Shape only the initial rate
         // after a genuine pause or a confirmed storm exit. The ramp width is
         // fixed at entry so later changes in cover cannot restart the clock.
+        const double tick=seconds;
         const bool nextStorm=front.current==Weather::Storm;
         const bool leavingStorm=storm && !nextStorm && front.mode==Mode::Adaptive;
         storm=nextStorm && !cmd.bypass;
@@ -110,9 +152,11 @@ struct WindDrive {
             const double cap=hadControl && cmd.target==previousTarget ? .25 : .10;
             if(seconds>cap){++limited;skipped+=seconds-cap;seconds=cap;}
         }
+        const bool interrupted=!hadControl || worldStop || missedStop || resumed || leavingStorm;
         previousTarget=cmd.target;
         hadControl=!cmd.bypass && seconds<=2.0;
-        return front.apply(current,cmd,seconds,ramp,returned);
+        const float normal=front.apply(current,cmd,seconds,ramp,returned);
+        return edit.follow(current,normal,front,cmd,tick,interrupted);
     }
 };
 }

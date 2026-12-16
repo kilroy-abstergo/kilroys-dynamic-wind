@@ -5,6 +5,8 @@
 option casemap:none
 EXTERN g_kilroy_next:QWORD
 EXTERN g_kilroy_factor:DWORD
+EXTERN g_kilroy_rise_limit:DWORD
+EXTERN g_kilroy_peak_input:DWORD
 EXTERN g_kilroy_hits:QWORD
 EXTERN g_kilroy_sample:QWORD
 .code
@@ -20,12 +22,24 @@ KilroyWindThunk PROC FRAME
     mov QWORD PTR [rsp+30h], rax
     movd eax, xmm0
     mov edx, eax
-    cmp DWORD PTR [g_kilroy_factor], 3f800000h
-    je record_result
     test eax, 80000000h
     jnz record_result
     and eax, 7f800000h
     cmp eax, 7f800000h
+    je record_result
+    ; Compare finite, nonnegative values only. EDX retains the original input.
+    ; FLT_MAX leaves the native value untouched outside live dry Adaptive.
+    ; Keep a best-effort high sample. A quiet caller later in the same
+    ; frame should not train the worker to reduce other calls to zero.
+    cmp edx, DWORD PTR [g_kilroy_peak_input]
+    jbe compare_limit
+    mov DWORD PTR [g_kilroy_peak_input], edx
+compare_limit:
+    cmp edx, DWORD PTR [g_kilroy_rise_limit]
+    jbe scale_result
+    minss xmm0, DWORD PTR [g_kilroy_rise_limit]
+scale_result:
+    cmp DWORD PTR [g_kilroy_factor], 3f800000h
     je record_result
     ; Legacy scalar multiply preserves all other XMM lanes and upper YMM state.
     mulss xmm0, DWORD PTR [g_kilroy_factor]

@@ -1,4 +1,4 @@
-# Troubleshooting · Build 044
+# Troubleshooting · Build 046
 
 ### Wind stays at 100%
 
@@ -8,7 +8,7 @@ If Manual still shows **Wind inactive**, check the ASI loader, CDAL version, API
 
 ### Manual works but Adaptive has no weather
 
-Check that the reader and core both show Build 044. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
+Check that the reader and core both show Build 046. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
 
 If the reader never sends a frame, the mod may have no reliable way to confirm gameplay. In that case it keeps automatic warnings off the loading screen. Open F10 and check `reader_status`, `reader_frames_missing` and the BSX log. The mod can flag an unavailable provider separately when BSX confirms the world is ready.
 

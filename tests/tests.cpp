@@ -288,6 +288,17 @@ int wmain(int argc,wchar_t** argv) {
         check(std::memcmp(native_regs.xmm,filtered.xmm,sizeof native_regs.xmm)==0,"assembly changes only XMM0 low float");
     }
     check(g_kilroy_hits.load()==32,"assembly counts calls");
+    g_kilroy_rise_limit.store(5.85f);
+    for(float raw:{0.0f,-0.0f,1.0f,25.0f,80.0f,-1.0f,inf,nan})for(float f:{0.0f,0.1f,0.35f,1.0f}){
+        float inputs[]={raw,123.0f,456.0f,789.0f};Registers native_regs{},filtered{};
+        g_kilroy_factor.store(f);KilroyProbe(&native_regs,inputs,0);KilroyProbe(&filtered,inputs,1);
+        const float expected=scale_input(std::isfinite(raw)&&raw>5.85f?5.85f:raw,f);
+        native_regs.xmm[0][0]=expected;
+        check(std::memcmp(native_regs.gpr,filtered.gpr,sizeof native_regs.gpr)==0,"capped registers/flags");
+        check(std::memcmp(native_regs.xmm,filtered.xmm,sizeof native_regs.xmm)==0,"capped XMM preservation");
+        check(g_kilroy_sample.load()==sample_pair(raw,expected),"capped true input and result");
+    }
+    g_kilroy_rise_limit.store(std::numeric_limits<float>::max());
     Hotkey binding;
     check(parse_hotkey(L" ctrl + Shift + f7 ",binding)&&binding.key==VK_F7&&binding.modifiers==(Control|Shift)&&binding.label==L"Ctrl+Shift+F7","parse modifier chord and readable label");
     for(const wchar_t* value:{L"F0",L"F25",L"Ctrl",L"Ctrl+",L"Ctrl++F7",L"F7+Ctrl",L"Ctrl+Ctrl+F7",L"Alt+F4",L"Ctrl+Alt+Delete",L"Win+F7",L"",L"F7junk"})check(!parse_hotkey(value,binding),"reject invalid or reserved chords");

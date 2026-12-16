@@ -1,5 +1,6 @@
 #pragma once
 #include "wind_display.hpp"
+#include <limits>
 #include <array>
 namespace kilroy {
 // These use the existing worker clock and paired native call result. No
@@ -35,7 +36,7 @@ struct FilterMeter {
             sampled=0;state=Signal::Waiting;ratio=-1;bad=good=0;
         }
     }
-    void read(float in,float out,float factor,uint64_t now) noexcept {
+    void read(float in,float out,float factor,uint64_t now,float ceiling=std::numeric_limits<float>::max()) noexcept {
         command(factor,now);
         if(sampled==now && sampled)return;
         sampled=now;++serial;input=in;output=out;expected=factor;ratio=-1;
@@ -45,8 +46,9 @@ struct FilterMeter {
         else if(in<=.00001f)state=Signal::Quiet;
         else{
             ratio=out/in;
+            if(in>ceiling && ceiling>=0)expected=factor*(ceiling/in);
             if(now-stableSince<500)state=Signal::Settling;
-            else state=std::abs(ratio-factor)<=.01f?Signal::Match:Signal::Mismatch;
+            else state=std::abs(ratio-expected)<=.01f?Signal::Match:Signal::Mismatch;
         }
         good=state==Signal::Match?std::min(good+1,3u):0;
         bad=state==Signal::Mismatch?std::min(bad+1,3u):0;
