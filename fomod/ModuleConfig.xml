@@ -11,7 +11,7 @@
         <group name="Installation" type="SelectExactlyOne">
           <plugins order="Explicit">
             <plugin name="Core only">
-              <description>Use F10 for Manual, Serenity and Vanilla. Requires an x64 ASI loader, CDAL 0.9.1 or 0.9.2 with its matching database and the x64 Visual C++ runtime. If switching from a manual installation, first back up and move your old Kilroy binaries out of the game. Keep your KilroyDynamicWind.ini.</description>
+              <description>Use F10 for Manual, Serenity and Vanilla. Requires an x64 ASI loader, CDAL API 10+ with required exports and a matching database and the x64 Visual C++ runtime. If switching from a manual installation, first back up and move your old Kilroy binaries out of the game. Keep your KilroyDynamicWind.ini.</description>
               <files/>
               <typeDescriptor><type name="Recommended"/></typeDescriptor>
             </plugin>
