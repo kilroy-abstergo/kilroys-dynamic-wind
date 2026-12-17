@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <filesystem>
+#include <string_view>
 #include "weather_mailbox.hpp"
 #include "wind_display.hpp"
 
@@ -17,11 +18,65 @@ inline Presence file_presence(const std::filesystem::path& p) {
 inline const char* presence_name(Presence p) {
     return p==Presence::Found?"present":p==Presence::Missing?"missing":"unknown";
 }
+// Evidence only. BSX owns its recovery marker and decides whether to load plugins.
+// Do not keep paths, log text or plugin names in the report.
+enum class StartupEvidence { None, Marker, Interrupted, Configured };
+inline const char* startup_name(StartupEvidence value) noexcept {
+    switch(value){
+    case StartupEvidence::Interrupted:return "safe_mode_interrupted";
+    case StartupEvidence::Configured:return "safe_mode_configured";
+    case StartupEvidence::Marker:return "marker_only";
+    default:return "no_evidence";
+    }
+}
+inline StartupEvidence classify_startup(bool marker,bool configured,std::string_view log) noexcept {
+    // A marker exists briefly during every normal plugin load. Demand BSX's
+    // explicit decision on the same line in this run, never an old log.
+    while(marker && !log.empty()){
+        const auto end=log.find('\n');
+        const auto line=log.substr(0,end);
+        if(line.find("SafeMode: interrupted plugin load:")!=line.npos &&
+           line.find("no plugins loaded")!=line.npos)return StartupEvidence::Interrupted;
+        if(end==log.npos)break;
+        log.remove_prefix(end+1);
+    }
+    return configured?StartupEvidence::Configured:marker?StartupEvidence::Marker:StartupEvidence::None;
+}
+inline StartupEvidence startup_evidence(const std::filesystem::path& bsx) {
+    // Called only by the existing inventory task, never from FRAME or the wind filter.
+    const auto attrs=GetFileAttributesW(bsx.c_str());
+    if(attrs==INVALID_FILE_ATTRIBUTES || (attrs&FILE_ATTRIBUTE_REPARSE_POINT))return StartupEvidence::None;
+    const bool marker=file_presence(bsx/L"loading-plugin.txt")==Presence::Found;
+    const auto ini=bsx/L"bsx.ini";
+    const auto cfg=GetFileAttributesW(ini.c_str());
+    const bool configured=cfg!=INVALID_FILE_ATTRIBUTES && !(cfg&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) &&
+        GetPrivateProfileIntW(L"BSX",L"SafeMode",0,ini.c_str())==1;
+    if(!marker)return classify_startup(false,configured,{});
+    char head[16384];
+    DWORD used=0;
+    const auto path=bsx/L"bsx.log";
+    const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file!=INVALID_HANDLE_VALUE){
+        BY_HANDLE_FILE_INFORMATION info{};
+        FILETIME start{},exitTime{},kernel{},user{};
+        if(GetFileInformationByHandle(file,&info) &&
+           !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           GetProcessTimes(GetCurrentProcess(),&start,&exitTime,&kernel,&user) &&
+           CompareFileTime(&info.ftLastWriteTime,&start)>=0 &&
+           !ReadFile(file,head,sizeof(head),&used,nullptr))used=0;
+        CloseHandle(file);
+    }
+    return classify_startup(marker,configured,{head,used});
+}
 struct ReaderFiles {
     Presence reader=Presence::Unknown,host=Presence::Unknown,lua=Presence::Unknown;
     bool misplaced=false,readerLoaded=false,hostLoaded=false,luaLoaded=false,misplacedLua=false;
+    StartupEvidence startup=StartupEvidence::None;
+    bool travelLoaded=false,worldOff=false,snapshotsOff=false;
 };
 inline void refresh_modules(ReaderFiles& f) {
+    f.travelLoaded=GetModuleHandleW(L"SimpleCinematicTravel.asi")!=nullptr;
     f.readerLoaded=GetModuleHandleW(L"KilroyWindWeather.dll")!=nullptr;
     f.hostLoaded=GetModuleHandleW(L"BSX.asi")!=nullptr;
     f.luaLoaded=GetModuleHandleW(L"BSX.Lua.dll")!=nullptr;
@@ -34,6 +89,19 @@ inline ReaderFiles reader_files(const std::filesystem::path& bin) {
         result.misplacedLua=file_presence(bin/L"BSX.Lua.dll")==Presence::Found;
     }
     refresh_modules(result);
+    // Check only explicit off settings. Missing INIs use the provider defaults.
+    if(result.reader==Presence::Found){
+        auto disabled=[](const std::filesystem::path& path,const wchar_t* section,const wchar_t* key){
+            const auto a=GetFileAttributesW(path.c_str());
+            if(a==INVALID_FILE_ATTRIBUTES || (a&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))return false;
+            wchar_t value[12]{};
+            return GetPrivateProfileStringW(section,key,L"",value,12,path.c_str())==1 && value[0]==L'0';
+        };
+        result.worldOff=disabled(bin/L"BSX"/L"bsx.ini",L"BSX",L"WorldReady");
+        result.snapshotsOff=disabled(plugins/L"BSX.Lua.dll.ini",L"Lua",L"SnapshotProvider");
+    }
+    if(result.reader==Presence::Found && !result.readerLoaded && !result.luaLoaded)
+        result.startup=startup_evidence(bin/L"BSX");
     return result;
 }
 inline FieldState observed_field(const WeatherMessage& w,uint64_t now){
@@ -41,9 +109,9 @@ inline FieldState observed_field(const WeatherMessage& w,uint64_t now){
     return field_state(w,now);
 }
 enum class ReaderState { Live, Paused, Stale, Empty, UnknownFlags, Missing, Misplaced, HostMissing,
-                         LuaMissing, NotLoaded, NoFrames, NoSnapshot, Unverified, Duplicate, LuaMisplaced, Conflict };
+                         LuaMissing, NotLoaded, NoFrames, NoSnapshot, Unverified, Duplicate, LuaMisplaced, Conflict, SafeMode, Configured, Marker, HostInactive, BuildPending, WorldOff, SnapshotsOff };
 struct ReaderAdvice { const char* code;const wchar_t* brief;const char* help; };
-inline ReaderState reader_state(FieldState f,bool unavailable,const ReaderFiles& files) {
+inline ReaderState reader_state(FieldState f,bool unavailable,const ReaderFiles& files,bool buildPending=false) {
     if(f.status==FieldStatus::Live)
         return f.kind!=Weather::Unknown?ReaderState::Live:f.mask?ReaderState::UnknownFlags:ReaderState::Empty;
     if(f.status==FieldStatus::Paused)return ReaderState::Paused;
@@ -57,8 +125,21 @@ inline ReaderState reader_state(FieldState f,bool unavailable,const ReaderFiles&
         if(!files.hostLoaded && files.host==Presence::Missing)return ReaderState::HostMissing;
     }
     if(!files.luaLoaded && files.lua==Presence::Missing && files.misplacedLua)return ReaderState::LuaMisplaced;
+    if(!unavailable && !files.readerLoaded){
+        if(!files.hostLoaded && files.host==Presence::Found)return ReaderState::HostInactive;
+        if(files.hostLoaded && !files.luaLoaded){
+            if(files.startup==StartupEvidence::Interrupted)return ReaderState::SafeMode;
+            if(files.startup==StartupEvidence::Configured)return ReaderState::Configured;
+            if(files.startup==StartupEvidence::Marker)return ReaderState::Marker;
+        }
+    }
+    if(buildPending && files.hostLoaded && files.reader==Presence::Found)return ReaderState::BuildPending;
     if(!unavailable && !files.readerLoaded)return ReaderState::NotLoaded;
     if(!files.luaLoaded && files.lua==Presence::Missing)return ReaderState::LuaMissing;
+    if(files.hostLoaded && files.readerLoaded){
+        if(files.worldOff)return ReaderState::WorldOff;
+        if(files.snapshotsOff && files.luaLoaded)return ReaderState::SnapshotsOff;
+    }
     return unavailable?ReaderState::NoSnapshot:ReaderState::NoFrames;
 }
 inline ReaderAdvice reader_advice(ReaderState state) {
@@ -75,6 +156,13 @@ inline ReaderAdvice reader_advice(ReaderState state) {
     case ReaderState::LuaMisplaced:return {"lua_misplaced",L"Check BSX.Lua.dll in BSX/plugins.","BSX.Lua.dll was found in bin64. With the game closed, restore it under bin64/BSX/plugins from the matching BSX package."};
     case ReaderState::HostMissing:return {"bsx_missing",L"Check for BSX.asi in bin64.","Check for bin64/BSX.asi and its matching BSX package."};
     case ReaderState::LuaMissing:return {"lua_missing",L"Check BSX.Lua.dll in BSX/plugins.","Check for bin64/BSX/plugins/BSX.Lua.dll from the matching BSX package."};
+    case ReaderState::WorldOff:return {"bsx_world_off",L"WorldReady=0 in BSX/bsx.ini.","Adaptive needs WorldReady=1 in [BSX] in BSX/bsx.ini. Check it with the game closed, then restart."};
+    case ReaderState::SnapshotsOff:return {"bsx_snapshots_off",L"SnapshotProvider=0 in BSX.Lua.dll.ini.","Adaptive needs SnapshotProvider=1 in [Lua] in BSX/plugins/BSX.Lua.dll.ini. Check it with the game closed, then restart."};
+    case ReaderState::SafeMode:return {"bsx_safe_mode",L"BSX Safe Mode. Check BSX/bsx.log.","BSX stopped plugin loading after an interruption. Close the game, check BSX/bsx.log and back up BSX. Repair the listed plugin before clearing BSX/loading-plugin.txt and restarting. If it returns, keep the logs."};
+    case ReaderState::Configured:return {"bsx_safe_mode_setting",L"SafeMode=1 in BSX/bsx.ini.","BSX Safe Mode is configured. When troubleshooting is complete, close the game, check SafeMode in BSX/bsx.ini and restart."};
+    case ReaderState::Marker:return {"bsx_marker",L"BSX startup marker. Check bsx.log.","Reader inactive. A startup marker alone cannot confirm Safe Mode. Check BSX/bsx.log before changing anything."};
+    case ReaderState::HostInactive:return {"bsx_not_loaded",L"BSX.asi on disk but inactive.","Check the ASI loader and BSX startup log. Restore BSX from the release paired with CDAL."};
+    case ReaderState::BuildPending:return {"bsx_build_pending",L"Check BSX support for this patch.","CDAL matched the game but BSX checks are pending. Check CDAL updates and BSX/bsx.log. Keep build checks enabled."};
     case ReaderState::NotLoaded:return {"reader_not_loaded",L"Reader on disk. Check the BSX log.","Reader found but not loaded. Check BSX startup and plugin loading in its log."};
     case ReaderState::NoFrames:return {"awaiting_frames",L"Reader loaded. Waiting for BSX.","Reader loaded. If this persists during play, check BSX frame events."};
     case ReaderState::NoSnapshot:return {"no_snapshot",L"Waiting for BSX world data.","Load a save after BSX starts. If this persists, check WorldReady and BSX.Lua SnapshotProvider."};

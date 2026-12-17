@@ -20,6 +20,7 @@ bool hasFrame=false,entered=false;
 // LOAD_REQUEST and MOVIE may be on other threads. Never capture borrowed payloads.
 kilroy::SwitchGuard signals;
 std::mutex signalsLock;
+kilroy::ProviderRecovery providerRecovery;
 kilroy::SwitchStability stable; // FRAME thread only
 constexpr uint32_t watches[]={BSX_EVENT_SAVE_LOAD,BSX_EVENT_TITLE_SCREEN,BSX_EVENT_LOAD_REQUEST,
                               BSX_EVENT_MOVIE,BSX_EVENT_MOVIE_AFTER};
@@ -46,14 +47,14 @@ void unwatch(){
 }
 void reset_reader(){
     {std::lock_guard<std::mutex> lock(signalsLock);signals.reset();}
-    stable={};
+    stable={};providerRecovery={};
     ++epoch;host=nullptr;entered=false;hasFrame=false;last=0;
 }
 struct Observation {
     kilroy::FieldReading field{0,2};
     bool known=false;
-    unsigned overrides=0;
-    float cover=-1.f;
+    unsigned overrides=0,providerMask=0;
+    float cover=-1.f,providerCover=-1.f;
     ULONGLONG captured=0;
     const bsx_world_service_v1* provider=nullptr; // borrowed for this FRAME only
 };
@@ -98,12 +99,18 @@ Observation observe(bool withController,ULONGLONG token){
             (!controller.struct_size || controller.struct_size>=offsetof(bsx_world_weather_v1,override_count)+sizeof(controller.override_count)) &&
             controller.has_weather_ctrl && controller.override_count!=untouched;
         if(sample.known)sample.overrides=controller.override_count;
+        if(sample.field.corroborationKey && sample.known && controller.has_weather_ctrl==1 &&
+           controller.has_weather_mask==1 && !sample.overrides &&
+           controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask))
+            sample.providerMask=controller.weather_mask;
         // V3 uses the existing controller read. An absent or truncated tail
         // must not look like clear sky. A mask mismatch can occur mid-transition.
         if(sample.known && controller.struct_size>=offsetof(bsx_world_weather_v1,cloudiness)+sizeof(controller.cloudiness) &&
-           (!controller.has_weather_mask || controller.weather_mask==sample.field.mask) &&
-           std::isfinite(controller.cloudiness) && controller.cloudiness>=0.f && controller.cloudiness<=1.f)
-            sample.cover=controller.cloudiness;
+           std::isfinite(controller.cloudiness) && controller.cloudiness>=0.f && controller.cloudiness<=1.f){
+            if(!controller.has_weather_mask || controller.weather_mask==sample.field.mask)
+                sample.cover=controller.cloudiness;
+            else if(sample.providerMask)sample.providerCover=controller.cloudiness;
+        }
     }
     return sample;
 }
@@ -162,6 +169,19 @@ void publish_weather(bool shuttingDown){
             }else stable={};
             if(token==epoch){
                 std::lock_guard<std::mutex> lock(signalsLock);
+                // This branch can only supplement a *missing* weather field on
+                // a playable snapshot. A denied readiness check stays denied.
+                const bool corroborate=!shuttingDown && entered && !signals.closed && !signals.movies &&
+                    before.generation==signals.generation && subscribed==sizeof(watches)/sizeof(*watches) &&
+                    sample.field.state==1 && sample.field.gate==Gate::Normal && !sample.field.mask &&
+                    sample.providerMask && GetTickCount64()-sample.captured<=250;
+                if(!corroborate)providerRecovery={};
+                else if(providerRecovery.confirm(before.generation,sample.captured,
+                         sample.field.corroborationKey,sample.providerMask)){
+                    sample.field.mask=sample.providerMask;
+                    sample.cover=sample.providerCover;
+                    sample.field.gate=Gate::ProviderField;
+                }
                 if(before.generation!=signals.generation){
                     sample={{0,0,Gate::Changing}};stable={};
                 }else if(sample.field.state==2){
@@ -192,7 +212,7 @@ void publish_weather(bool shuttingDown){
 void world_ready(uint32_t,const void*,void*){
     // WORLD_READY precedes FRAME. Repeated deliveries must not defeat the
     // four Hz limit. No service getter runs until an actual readiness event.
-    ++epoch;entered=true;stable={};
+    ++epoch;entered=true;stable={};providerRecovery={};
     std::lock_guard<std::mutex> lock(signalsLock);signals.ready();
 }
 

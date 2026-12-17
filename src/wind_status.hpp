@@ -21,7 +21,7 @@ inline const wchar_t* issue_hint(WindIssue issue){
     case WindIssue::Missing:return L"Check cdal.dll beside the ASI";
     case WindIssue::Version:return L"Check CDAL runtime metadata";
     case WindIssue::Interface:return L"Check CDAL files and API 10+";
-    case WindIssue::Database:return L"Check CDAL database and game version";
+    case WindIssue::Database:return L"Close game. Run CDAL/Update CDAL.cmd";
     case WindIssue::Conflict:return L"Check for another wind mod";
     case WindIssue::Settings:return L"Check KilroyDynamicWind.ini";
     case WindIssue::Stalled:return L"No new readings for 12 seconds.";

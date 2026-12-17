@@ -37,7 +37,7 @@ struct State {
     EditWindow editWindow;
     uint64_t riseHits=0;
     WeatherSample observation;
-    unsigned switchCount=0;
+    unsigned switchCount=0,fieldRecoveries=0;
     Gate lastGate=Gate::Normal;
     ReaderFiles files;
     ReaderState reader=ReaderState::Unverified;
@@ -341,6 +341,8 @@ void install_wind() {
                                           ids::Weather::DustSecondPathMaximum};
     s.windSupport=check_wind_data(requiredWindData,stamp,
         [](uint32_t id){return cdal_build_supports(id,0)!=0;},CDAL_BUILD_HAS_VALUES);
+    if(s.windSupport.ready && s.gameVersion!="unknown" && s.gameVersion!=s.database)
+        s.windSupport={"executable_version_mismatch"};
     if(!s.windSupport.ready){
         s.feature.off("Wind data unavailable on this game build");
         log("OFF: CDAL database %s (%s). Install the matching CDAL data and restart.",
@@ -430,12 +432,20 @@ ReportPair capture_report(){
     add("cdal_wind_data",s.windSupport.status);
     add("cdal_missing_wind_id",s.windSupport.missing?std::to_string(s.windSupport.missing):"");
     add("cdal_bsx_checked",s.bsxChecked);
+    add("patch_status",patch_status(s.display.issue,s.windSupport,s.bsxChecked));
+    add("patch_action",patch_action(s.display.issue,s.windSupport,s.bsxChecked));
+    add("bsx_startup_evidence",startup_name(s.files.startup));
+    add("travel_module",s.files.travelLoaded?"SimpleCinematicTravel.asi loaded":"not observed by name");
+    add("wind_shortcuts",!s.cfg.keysOn?"disabled":s.cfg.bindingsOK?"enabled":"check bindings");
     add("wind_blocker",issue_name(s.display.issue));
     add("hook",s.hookStatus);add("health",s.healthStatus);add("weather",weather_name(s.display.field.kind));
     add("field_status",field_status_name(s.display.field.status));add("field_mask",mask_text(s.display.field));
     const auto advice=reader_advice(s.reader);
     add("switch_probe",handoff::fault.load()?"fault":handoff::available.load()?"4014_ready":"off");
     add("switch_state",gate_name(s.observation.gate));
+    add("switch_path",handoff::fault.load()?"BSX only after read fault":handoff::available.load()?
+        "BSX with 4014 fallback":"BSX only. Waiting for control is required during loads.");
+    add("bsx_field_recoveries",std::to_string(s.fieldRecoveries));
     add("switch_recoveries",std::to_string(s.switchCount));
     add("last_switch_guard",gate_name(s.lastGate));
     add("reader_status",advice.code);add("reader_hint",advice.help);
@@ -590,7 +600,7 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     auto& s=*g_state; auto& c=s.cfg;
     const auto field=observed_field(w,now);
     service_reader_files(s,w,field,now);
-    const auto reader=w.conflict && fresh(w,now)?ReaderState::Conflict:reader_state(field,w.unavailable,s.files);
+    const auto reader=w.conflict && fresh(w,now)?ReaderState::Conflict:reader_state(field,w.unavailable,s.files,s.ready && std::strcmp(s.bsxChecked,"no")==0);
     if(c.valid && observe_weather(c,s.providerSeen,field.kind)){
         s.reportPending=true;
         event(Level::Info,"MODE","KDW-I402","Auto selected Adaptive from a valid field weather mask");
@@ -716,6 +726,7 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     if(w.history.conflicts!=s.observation.history.conflicts)s.reportPending=true;
     if(w.gate!=s.observation.gate){
         if(w.gate==Gate::Recovered)++s.switchCount;
+        if(w.gate==Gate::ProviderField)++s.fieldRecoveries;
         if(w.gate!=Gate::Normal && w.gate!=Gate::Service)s.lastGate=w.gate;
         s.reportPending=true;
     }
@@ -731,6 +742,11 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
             event(Level::Info,"WEATHER","KDW-I401",weather_event(view)+" reader="+reader_advice(reader).code);
         s.reportPending=true;
     }
+    if(reader!=s.reader && (reader==ReaderState::SafeMode || reader==ReaderState::Configured ||
+       reader==ReaderState::BuildPending || reader==ReaderState::WorldOff ||
+       reader==ReaderState::SnapshotsOff || reader==ReaderState::HostInactive) &&
+       (view.automatic || view.mode==Mode::Adaptive))
+        event(Level::Warning,"WEATHER","KDW-W211",std::string(reader_advice(reader).code)+" "+reader_advice(reader).help);
     s.reader=reader;
     s.lastTick=now;
     s.display=view;
@@ -809,7 +825,6 @@ DWORD WINAPI start(LPVOID){
             if(menu.shortcuts_changed()){
                 keys={};held=sample_primaries(s.cfg.keys,key_is_down);
             }
-            const auto mods=held_modifiers();
             // Chords with the same primary key are latched until primary release.
             // Releasing Shift before F10 must not open the panel after cycling.
             const auto physical=sample_primaries(s.cfg.keys,key_is_down);
@@ -823,6 +838,7 @@ DWORD WINAPI start(LPVOID){
                 if(gui.hwndFocus){wchar_t cls[64]{};GetClassNameW(gui.hwndFocus,cls,64);
                     if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))allowed=false;}
             }
+            const auto mods=shortcut_modifiers(s.cfg.keys,physical,allowed,held_modifiers);
             const auto pressed=sample_actions(s.cfg.keys,keys,held,physical,mods,padEvents,allowed,now);
             const bool adjusting=manual_adjustment(pressed,keys,allowed && s.cfg.valid && s.ready);
             if(std::any_of(pressed.begin(),pressed.end(),[](bool active){return active;}) &&

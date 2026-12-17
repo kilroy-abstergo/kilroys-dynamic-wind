@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <windows.h>
 #include <cstdint>
 #include <string>
@@ -56,6 +57,31 @@ struct WindSupport {
     uint32_t missing=0;
     bool ready=false;
 };
+inline const char* patch_status(WindIssue issue,const WindSupport& data,const char* bsx){
+    switch(issue){
+    case WindIssue::Missing:case WindIssue::Version:case WindIssue::Interface:return "runtime_blocked";
+    case WindIssue::Database:return data.ready?"wind_sites_unverified":data.status;
+    case WindIssue::Filter:return "filter_unverified";
+    case WindIssue::Conflict:return "wind_conflict";
+    default:break;
+    }
+    if(!data.ready)return "not_checked";
+    return std::strcmp(bsx,"no")==0?"wind_ready_bsx_pending":"wind_data_ready";
+}
+inline const char* patch_action(WindIssue issue,const WindSupport& data,const char* bsx){
+    switch(issue){
+    case WindIssue::Missing:case WindIssue::Version:case WindIssue::Interface:
+        return "Restore a supported CDAL runtime and its matching data, then restart.";
+    case WindIssue::Database:
+        return data.ready?"Check CDAL data and the wind IDs. Share this report if the sites remain unavailable.":
+            "Close the game. Run bin64/CDAL/Update CDAL.cmd and check that the data matches your game version. Restart after updating.";
+    case WindIssue::Filter:return "Check for a compatible wind build. Share this report and the wind log.";
+    case WindIssue::Conflict:return "Check for another wind filter. Compare with just one active.";
+    default:break;
+    }
+    if(!data.ready)return "See CDAL startup status.";
+    return std::strcmp(bsx,"no")==0?"Check CDAL for BSX support. Use Manual while events are paused.":"No CDAL data change indicated.";
+}
 template<class Entries,class ReadStamp,class Supports>
 inline WindSupport check_wind_data(const Entries& ids,ReadStamp read,Supports supports,uint32_t valuesFlag){
     const auto start=read();
