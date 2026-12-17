@@ -1,6 +1,6 @@
 # Kilroy's Dynamic Wind
 
-**Wind and Weather · Version 1.8.38 · Build 044**
+**Wind and Weather · Version 1.8.42 · Build 048**
 
 I made this after watching a patch of grass try to leave Pywel on a perfectly sunny afternoon. The tree beside it looked packed too.
 
@@ -19,7 +19,7 @@ A fresh Auto profile starts at 15% Manual. With the matching weather reader inst
 - **Serenity** keeps a light 8% breeze.
 - **Vanilla** gives you the original wind for comparison.
 
-## New in Build 044
+## Wind and weather
 
 **A minute of wind at a glance.** F10 plots applied wind in teal and the target in dashed gold. The filter reading stays steady until you reopen the panel. The graph keeps moving.
 
@@ -37,7 +37,7 @@ Close the game first. Back up your Kilroy binaries and settings outside the game
 - **Vortex** · Install Atmosphere with the [Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Choose Core only or Core and Adaptive weather, then enable and deploy.
 - **DMM** · Import DMM Core in Mods → Import and enable it under ASI Mods. For Adaptive, extract DMM Reader manually and merge its bin64 folder into the game root. Only the DMM Core ZIP goes into the manager.
 
-If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 044 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
+If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 048 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
 
 ## What you need
 

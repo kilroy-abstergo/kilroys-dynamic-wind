@@ -2,10 +2,41 @@
 #include "hud.hpp"
 #include "wind_alerts.hpp"
 #include "wind_input.hpp"
+#include "runtime_check.hpp"
 #include <filesystem>
 #include <iostream>
 using namespace kilroy;
 static void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
+static void patch_checks(){
+    Monitor m{};WindDisplay d{};d.mode=Mode::Adaptive;
+    const auto bindings=default_bindings();
+    HeldKeys keys{};unsigned reads=0;
+    auto mods=[&](){++reads;return 4u;};
+    for(unsigned t=1000;t<=20000;t+=10){
+        auto a=alert_for(m,d,ReaderState::SafeMode,Gate::Service,t,false,false);
+        m.update(a,t,can_warn(m,{},t,false),false);
+        check(!m.banner(t,false),"no safe mode splash without proof of play");
+        check(!shortcut_modifiers(bindings,keys,true,mods),"idle modifiers");
+    }
+    auto panel=m.banner(20000,true);
+    check(panel && std::wstring(panel.title)==L"BSX Safe Mode","F10 explains BSX lock");
+    keys[VK_F10]=true;
+    check(!shortcut_modifiers(bindings,keys,false,mods) && !reads,"no modifier polling under menu");
+    check(shortcut_modifiers(bindings,keys,true,mods)==4 && reads==1,"one modifier query per chord");
+    Monitor pending{};WindDisplay initial{};initial.mode=Mode::Manual;initial.automatic=true;
+    for(auto reason:{ReaderState::WorldOff,ReaderState::SnapshotsOff,ReaderState::Configured,ReaderState::BuildPending}){
+        pending={};
+        alert_for(pending,initial,reason,Gate::Service,1000,false,false);
+        auto message=alert_for(pending,initial,reason,Gate::Service,5000,false,false);
+        check(message && message.level==Severity::Warning,"disabled BSX explains Auto");
+        WindDisplay manual=initial;manual.automatic=false;
+        check(!alert_for(pending,manual,reason,Gate::Service,5010,false,false),"manual stays independent of BSX");
+    }
+    check(std::string(patch_status(WindIssue::Database,{"missing_wind_data",143,false},"unknown"))=="missing_wind_data","missing wind ID");
+    check(std::string(patch_status(WindIssue::None,{"stored_wind_data",0,true},"no"))=="wind_ready_bsx_pending","BSX pending");
+    check(std::string(patch_action(WindIssue::Database,{},"unknown")).find("Update CDAL.cmd")!=std::string::npos,"update hint");
+    std::cout<<"PASS safe mode panel, quiet loading, idle shortcuts, patch diagnostics\n";
+}
 static void adjustment_ui(){
     auto bindings=default_bindings();
     HeldKeys held{};
@@ -251,9 +282,13 @@ static void previews(const std::filesystem::path& dir){
     render(L"KDW-044-PanelError.png");
     s.panel=false;render(L"KDW-044-Alert.png");
     s.alert=core_alert(WindIssue::Database);render(L"KDW-044-Database.png");
+    Monitor pending{};WindDisplay adaptive{};adaptive.mode=Mode::Adaptive;
+    alert_for(pending,adaptive,ReaderState::SafeMode,Gate::Service,1000,false,false);
+    s.alert=alert_for(pending,adaptive,ReaderState::SafeMode,Gate::Service,6000,false,false);
+    render(L"KDW-047-SafeMode.png");
     std::cout<<"PASS detailed and wide timeline plus alert strip, idle and database previews\n";
 }
 int main(int argc,char** argv){
-    try{adjustment_ui();warning_timing();quiet_ui();samples();if(argc>1)previews(argv[1]);return 0;}
+    try{patch_checks();adjustment_ui();warning_timing();quiet_ui();samples();if(argc>1)previews(argv[1]);return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

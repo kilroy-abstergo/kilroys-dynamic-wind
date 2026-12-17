@@ -22,6 +22,14 @@ template<class Down> HeldKeys sample_primaries(const Bindings& bindings,Down dow
     }
     return result;
 }
+// Query modifiers only for a down primary. Polling Shift every idle tick
+// can consume the legacy pressed-since-last-query bit used by other tools.
+template<class Read> unsigned shortcut_modifiers(const Bindings& bindings,
+        const HeldKeys& physical,bool allowed,Read read) {
+    if(allowed)for(const auto& binding:bindings)
+        if(binding.key && physical[binding.key])return read();
+    return 0;
+}
 using KeyLatches=std::array<KeyRepeat,ActionCount>;
 using Actions=std::array<bool,ActionCount>;
 // Consume the same accepted actions as the worker. A held keyboard chord

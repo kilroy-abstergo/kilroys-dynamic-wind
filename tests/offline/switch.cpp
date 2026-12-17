@@ -67,7 +67,9 @@ void fixture(){
 void selectActor(Object& who){
     user.link(0xd8,who);input.link(8,who);transform.link(8,who);
 }
+bool bsxOnly=false;
 Gate sensor(SwitchStability* c,ULONGLONG now,ULONGLONG token,SwitchReading* r){
+    if(bsxOnly){*c={};return Gate::Unsupported;}
     ++probes;return poll(v,*c,now,token,hits,*r);
 }
 void receive(unsigned mask,unsigned state,unsigned known,unsigned overrides,float cover,ULONGLONG stamp,Gate gate){
@@ -125,7 +127,7 @@ void step(Gate expected,bool advance=true){
     REQUIRE(msg.gate==expected);
     inputOK=keys.ready(msg,clockMs);
     command=front.resolve(settings,true,msg,clockMs);
-    if(expected!=Gate::Recovered && expected!=Gate::Normal && expected!=Gate::Service && expected!=Gate::NoField){
+    if(expected!=Gate::ProviderField && expected!=Gate::Recovered && expected!=Gate::Normal && expected!=Gate::Service && expected!=Gate::NoField){
         REQUIRE(command.bypass && command.target==1.f && !inputOK);
     }
 }
@@ -189,6 +191,46 @@ void replay(){
         selectActor(primary);resume();step(Gate::Normal);
         REQUIRE(inputOK && command.target==.15f && !command.bypass);
     }
+    // Rehearse unrecognised and future builds. Do not sample alternate actors.
+    bsxOnly=true;
+    const auto directBefore=probes;
+    for(unsigned i=0;i<10000;++i){
+        load();step(Gate::Unsupported);
+        if(i%3==0)step(Gate::Unsupported);
+        if(i%5==0)event(BSX_EVENT_WORLD_READY);
+        closed=false;playerData.world_ready=1;
+        step(Gate::Normal);REQUIRE(inputOK && !command.bypass && mailbox.get().mask==32);
+    }
+    REQUIRE(probes==directBefore);
+    std::cout<<"PASS 10000 BSX-only denied-to-playable transitions. No legacy actor reads\n";
+    // No offsets or synthetic actor lookup involved in this second route.
+    static unsigned alt=32,overrideCount=0;
+    service.snapshot_weather=[](void*,bsx_world_weather_v1* out,char*,size_t)->bsx_result {
+        out->has_weather_ctrl=out->has_weather_mask=1;
+        out->override_count=overrideCount;out->weather_mask=alt;out->cloudiness=.41f;
+        return BSX_OK;
+    };
+    playerData.has_weather_mask=0;playerData.has_controlled_dead=playerData.has_cutscene=1;
+    for(unsigned i=1;i<=10000;++i){
+        playerData.controlled_key=i;
+        step(Gate::Normal);step(Gate::Normal);REQUIRE(!mailbox.get().mask);
+        step(Gate::ProviderField);REQUIRE(inputOK && mailbox.get().mask==32 && mailbox.get().cover==.41f);
+        switch(i%8){
+        case 0:overrideCount=1;step(Gate::Normal);overrideCount=0;break;
+        case 1:alt=256;step(Gate::Normal);alt=32;break;
+        case 2:playerData.world_ready=0;step(Gate::Loading);playerData.world_ready=1;break;
+        case 3:playerData.in_cutscene=1;step(Gate::Cutscene);playerData.in_cutscene=0;break;
+        case 4:playerData.controlled_dead=1;step(Gate::Dead);playerData.controlled_dead=0;break;
+        case 5:playerData.has_cutscene=0;step(Gate::Normal);playerData.has_cutscene=1;break;
+        case 6:clockMs+=1700;step(Gate::Normal);break;
+        default:playerData.has_weather_mask=1;playerData.weather_mask=0;step(Gate::Normal);playerData.has_weather_mask=0;
+        }
+        REQUIRE(!mailbox.get().mask);
+        step(Gate::Normal);REQUIRE(!mailbox.get().mask);
+    }
+    service.snapshot_weather=nullptr;
+    playerData.has_weather_mask=1;playerData.weather_mask=32;
+    std::cout<<"PASS 10000 BSX field recovery cycles with control changes, stale clocks, unknown masks, overrides and player barriers\n";
     bsx_plugin_unload();denied=BSX_EVENT_TITLE_SCREEN;
     REQUIRE(bsx_plugin_load(&api));resume();step(Gate::Normal);
     load();step(Gate::NoSignals);bsx_plugin_unload();

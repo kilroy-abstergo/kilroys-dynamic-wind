@@ -34,7 +34,7 @@ function Get-WindInventory([string]$Directory,[string]$Prefix,[int]$Depth){
             if($Depth -lt 3 -and $item.Name -notmatch '(^|[. _-])(disabled|backups?|bak|off)($|[. _-])'){
                 Get-WindInventory $item.FullName ($relative+'\') ($Depth+1)
             }
-        }elseif($item.Extension -in '.asi','.dll','.cdal','.ini'){
+        }elseif($item.Extension -in '.asi','.dll','.cdal','.ini' -or $relative -eq 'BSX\loading-plugin.txt'){
             $files[$relative]=$item
         }
     }
@@ -131,7 +131,7 @@ if(Test-WindEntry 'cdal.dll'){
     if($GameVersion -and (Test-WindEntry "CDAL\cdal-$GameVersion.cdal") -and !$files["CDAL\cdal-$GameVersion.cdal"].Length){
         Write-WindCheck 'Database' 'Review' "The database for $GameVersion is empty. Restore it from the matching CDAL archive."
     }elseif($GameVersion -and !(Test-WindEntry "CDAL\cdal-$GameVersion.cdal")){
-        Write-WindMissing "CDAL\cdal-$GameVersion.cdal" 'Database' "Restore CDAL\cdal-$GameVersion.cdal for game $GameVersion."
+        Write-WindMissing "CDAL\cdal-$GameVersion.cdal" 'Database' "Close the game and run CDAL\Update CDAL.cmd. Verify CDAL\cdal-$GameVersion.cdal for game $GameVersion."
     }elseif(!($files.Keys -match '^CDAL\\cdal-\d+\.\d+\.\d+\.\d+\.cdal$')){
         if(!($links.Keys -match '^CDAL\\cdal-.*\.cdal$')){
             Write-WindMissing 'CDAL' 'Database' 'Install the CDAL database for your exact game version under bin64\CDAL.'
@@ -172,7 +172,13 @@ function Test-WindSwitch($path,$section,$key,$expected){
         Write-WindCheck $key 'Review' "Check [$section] $key=$expected in $path for Adaptive. Use one entry and a numeric value."
     }
 }
+if(Test-WindEntry 'SimpleCinematicTravel.asi'){
+    Write-WindCheck 'Travel' 'Verify' 'Check the travel build for this patch. Compare the same route with wind shortcuts enabled and disabled. File presence alone does not imply a conflict.'
+}
 if($Adaptive -or (Test-WindEntry $reader)){
+    if(Test-WindEntry 'BSX\loading-plugin.txt'){
+        Write-WindCheck 'BSX startup' 'Review' 'A marker may be temporary. Check BSX\bsx.log for SafeMode after startup. Repair the listed plugin first. Do not clear the marker while the game runs.'
+    }
     foreach($file in 'BSX.asi',$lua,$reader){
         if(Test-WindEntry $file){Write-WindCheck $file 'Present' 'File detected only.'}
         elseif($file -eq $reader){Write-WindMissing $file $file $readerFix}

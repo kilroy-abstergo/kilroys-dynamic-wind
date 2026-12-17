@@ -1,16 +1,19 @@
-# Kilroy's Dynamic Wind 1.8.40 | Build 046
+# Kilroy's Dynamic Wind 1.8.42 | Build 048
 
-## Adaptive wind response
+## Adaptive weather recovery and patch diagnostics
 
-- Adaptive Calm responds faster when you adjust it with F7/F8, a mapped controller button or the F5 slider. Automatic weather changes keep their usual pace.
-- Sudden gusts ease in during sunny, cloudy and foggy weather. Sustained wind can still reach full strength. If you use Gust Guard, your chosen setting takes precedence.
-- Added a short local log of wind readings after Adaptive adjustments to help diagnose delayed gusts.
+- Adaptive can recover a missing player weather reading after three matching BSX weather samples over at least half a second. It waits for player control and respects loading screens, cutscenes and active weather overrides.
+- F10 and the local report now identify BSX Safe Mode, an inactive BSX loader and disabled WorldReady or SnapshotProvider settings. A temporary startup marker alone does not trigger a Safe Mode warning.
+- Patch diagnostics distinguish missing CDAL game data from pending BSX support and suggest the next step.
+- Wind shortcuts now check modifier keys only when a bound key is down, reducing unnecessary Shift polling during travel.
 
-At 100%, the game still supplies the wind. A lull can be quiet, and storms can still reach full strength.
+## Updating from Build 046
 
-## Updating from Build 044
+Close the game and back up your INI and its .lastgood copy. Keep your settings and use the same install method as before.
 
-Close the game and back up your settings. Keep your existing INI and use the same installation method as before. Requirements and hotkeys are unchanged.
+- **Manual or Vortex** — Use Atmosphere. It includes the optional Adaptive reader.
+- **DMM** — Import DMM Core and enable it under ASI Mods. For Adaptive, also extract DMM Reader manually into the game folder. Use the matching Build 048 pair.
 
-- **Manual or Vortex** — use Atmosphere. It includes the Adaptive reader.
-- **Definitive Mod Manager** — update DMM Core. For Adaptive, install the matching DMM Reader manually. Skip the DMM files if you use Atmosphere.
+After a game patch, check that CDAL has matching data. If needed, run Update CDAL.cmd in bin64/CDAL with the game closed. Manual remains available with a working wind core while BSX is unavailable.
+
+Offline checks covered game build 1.0.0.4090. In-game character switching on that patch and compatibility with Simple Cinematic Travel are still unconfirmed. The extra actor recovery path remains specific to 1.0.0.4014.

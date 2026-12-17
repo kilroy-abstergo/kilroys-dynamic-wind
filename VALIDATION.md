@@ -1,3 +1,9 @@
+# Build 048 validation
+
+The release uses the same wind and reader code as the 047 preview. The version and channel identify the public build. Offline tests cover service loss, delayed callbacks, three matching controller samples, settings and shortcut handling. The replay includes 10,000 BSX-only transitions, 10,000 recovery cycles and 10,000 character switch cycles using synthetic data.
+
+The three wind checks matched the local 1.0.0.4090 executable and CDAL data. This does not establish in-game behaviour on 4090. The extra actor reader stays restricted to 4014. The Simple Cinematic Travel report still needs a direct comparison.
+
 # Build 046 validation
 
 The public build retains the wind logic tested in Build 045. The x64 offline checks cover 108 held adjustments, six sampling rates, simultaneous quiet and active wind readings, controller handoffs and a sustained increase in native wind. The test also checks that a lull can reach zero and a storm can pass through at full strength.

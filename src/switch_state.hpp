@@ -6,10 +6,11 @@ namespace kilroy {
 enum class Gate : uint32_t {
     Normal, NotReady, Loading, Movie, Cutscene, Dead, Service, Change,
     Unsupported, SameActor, Controls, Settling, NoField, Recovered, Fault,
-    NoSignals, Closed, Changing, NoActivity, Guarded, ReadyGap
+    NoSignals, Closed, Changing, NoActivity, Guarded, ReadyGap, ProviderField
 };
 inline const char* gate_name(Gate reason) {
     switch(reason) {
+    case Gate::ProviderField:return "bsx_weather_recovered";
     case Gate::Normal:return "bsx";
     case Gate::NotReady:return "bsx_not_ready";
     case Gate::Loading:return "loading";

@@ -45,7 +45,7 @@ inline bool can_warn(Monitor& m,const WeatherMessage& w,uint64_t now,bool missed
     }
     if(serviceReady && !m.entered)m.entered=now;
     if(!m.entered && fresh(w,now) && !w.unavailable && !w.conflict &&
-       (w.gate==Gate::Normal || w.gate==Gate::Recovered || w.gate==Gate::NoField))m.entered=now;
+       (w.gate==Gate::Normal || w.gate==Gate::ProviderField || w.gate==Gate::Recovered || w.gate==Gate::NoField))m.entered=now;
     return m.entered && now-m.entered>=Monitor::entryMs;
 }
 inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gate gate,
@@ -56,6 +56,9 @@ inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gat
     const bool partial=v.automatic && v.mode==Mode::Manual && (reader==ReaderState::Misplaced ||
         reader==ReaderState::Duplicate || reader==ReaderState::HostMissing || reader==ReaderState::LuaMissing ||
         reader==ReaderState::LuaMisplaced || reader==ReaderState::NotLoaded || reader==ReaderState::Conflict ||
+        reader==ReaderState::SafeMode || reader==ReaderState::Configured || reader==ReaderState::Marker ||
+        reader==ReaderState::HostInactive || reader==ReaderState::BuildPending ||
+        reader==ReaderState::WorldOff || reader==ReaderState::SnapshotsOff ||
         (readyGap && reader==ReaderState::NoSnapshot) || m.silent.failed);
     const bool lost=partial || (v.mode==Mode::Adaptive && reader!=ReaderState::Live && reader!=ReaderState::Paused);
     if(readyGap || reader==ReaderState::Live || reader==ReaderState::Empty || reader==ReaderState::UnknownFlags || gate==Gate::NoField)m.played=true;
@@ -82,13 +85,23 @@ inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gat
     if(switch_timeout(m,gate,now))
         return {Severity::Error,L"Character switch on hold",
             gate==Gate::Fault?L"Actor read failed. Recovery stopped for safety.":
-            gate==Gate::Unsupported?L"Switch recovery requires matching game data.":
+            gate==Gate::Unsupported?L"Waiting for BSX to confirm player control.":
             gate==Gate::NoSignals?L"BSX load events are unavailable.":
             L"Waiting for confirmed player control.",
             L"Native wind. If stuck, reload your save."};
     if(m.meter.mismatch && reader!=ReaderState::Paused && !v.yielding && v.mode!=Mode::Vanilla)
         return {Severity::Error,L"Wind output mismatch",L"The measured scale differs from the request.",
             L"Check other wind mods and the incident report."};
+    if(m.reader.unstable && (reader==ReaderState::SafeMode || reader==ReaderState::Configured))
+        return {Severity::Warning,L"BSX Safe Mode",reader==ReaderState::SafeMode?
+            L"Plugin loading stopped. Check BSX/bsx.log.":L"SafeMode=1 in BSX/bsx.ini.",
+            L"Use Manual while you check BSX."};
+    if(m.reader.unstable && (reader==ReaderState::WorldOff || reader==ReaderState::SnapshotsOff))
+        return {Severity::Warning,L"BSX readings disabled",reader_advice(reader).brief,
+                L"Check the setting with the game closed."};
+    if(m.reader.unstable && reader==ReaderState::BuildPending)
+        return {Severity::Warning,L"BSX patch check pending",L"Check for new CDAL game data.",
+                L"Use Manual until BSX confirms support."};
     if(m.silent.failed && m.reader.unstable)
         return {Severity::Warning,L"No weather frames",L"Wind calls are active. The reader has sent no frames.",
                 L"Check the BSX log and weather plugin."};
@@ -109,7 +122,7 @@ inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gat
             reader==ReaderState::Conflict?L"Weather readings disagree":
             reader==ReaderState::Stale?L"Weather reading expired":L"Adaptive wind on hold",
             reader_advice(reader).brief,
-            L"Native wind. Retrying while you play."};
+            v.automatic && v.mode==Mode::Manual?L"Auto is using Manual.":L"Native wind. Retrying while you play."};
     if(backupFailed)return {Severity::Warning,L"Backup failed",L"Settings saved. Recovery copy unavailable.",
         L"Check write access to the settings folder."};
     if(reportFailed)return {Severity::Warning,L"Wind report unavailable",L"Could not save the diagnostic report.",

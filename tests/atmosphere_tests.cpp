@@ -179,8 +179,10 @@ int wmain(int argc,wchar_t** argv){
         fs::rename(bin/L"KilroyWindWeather.dll",plugins/L"KilroyWindWeather.dll");
         expect(waiting()==ReaderState::HostMissing,"missing BSX");
         std::ofstream(bin/L"BSX.asi")<<"fixture";
-        expect(waiting()==ReaderState::NotLoaded,"present reader not loaded");
-        auto installed=reader_files(bin);installed.readerLoaded=true;
+        expect(waiting()==ReaderState::HostInactive,"BSX present but inactive");
+        auto installed=reader_files(bin);installed.hostLoaded=true;
+        expect(reader_state({},false,installed)==ReaderState::NotLoaded,"host active but reader not loaded");
+        installed.readerLoaded=true;
         expect(reader_state({},false,installed)==ReaderState::LuaMissing,"missing BSX.Lua");
         installed.luaLoaded=true;
         expect(reader_state({},false,installed)==ReaderState::NoFrames,"awaiting frame");
