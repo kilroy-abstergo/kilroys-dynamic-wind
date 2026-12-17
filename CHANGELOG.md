@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.42 | Build 048
+
+- Adaptive can recover a missing player weather reading after three matching BSX weather samples over at least half a second. It waits for player control and respects loading screens, cutscenes and active weather overrides.
+- F10 and the local report now identify BSX Safe Mode, an inactive BSX loader and disabled WorldReady or SnapshotProvider settings. A temporary startup marker alone does not trigger a Safe Mode warning.
+- Patch diagnostics distinguish missing CDAL game data from pending BSX support and suggest the next step.
+- Wind shortcuts now check modifier keys only when a bound key is down, reducing unnecessary Shift polling during travel.
+
 ## 1.8.40 | Build 046
 
 - Adaptive Calm responds faster when you adjust it with F7/F8, a mapped controller button or the F5 slider. Automatic weather changes keep their usual pace.

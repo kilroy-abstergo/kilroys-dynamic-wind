@@ -1,4 +1,18 @@
-# Troubleshooting · Build 046
+# Troubleshooting · Build 048
+
+### Adaptive shows BSX Safe Mode
+
+Manual is available if the wind filter is active. Check bin64/BSX/bsx.log. A marker can exist during normal loading. A confirmed interruption means BSX stopped all plugins. The named plugin is where startup stopped and may be unrelated to the cause.
+
+With the game closed, back up BSX and the current and previous logs. Check the paired BSX and BSX.Lua release, repair the indicated plugin and only then move BSX/loading-plugin.txt outside BSX for one retry. For intentionally configured Safe Mode, review the BSX settings after troubleshooting. If it recurs, keep the new marker and logs for diagnosis. Script approval cannot restart blocked plugins.
+
+### Game patch or missing readings
+
+Check patch_status, patch_action, reader_status and reader_hint in KilroyDynamicWind-report.txt. If required, close the game and use bin64/CDAL/Update CDAL.cmd. Wait for matching BSX support when checks are pending. Confirm WorldReady and SnapshotProvider in the BSX and BSX.Lua configuration if the report flags either setting. Dynamic Wind never edits those files.
+
+### Automatic travel stops
+
+Record the game version, both mod versions and bindings. Use the same route, character and input device without switching focus. Compare travel alone with the same route after enabling the wind core. To isolate shortcut polling, back up the INI, set Enabled=0 under [Hotkeys], restart and repeat. Restore the original setting afterwards. Compare the reader separately. A loaded travel module does not identify a cause.
 
 ### Wind stays at 100%
 
@@ -8,13 +22,13 @@ If Manual still shows **Wind inactive**, check the ASI loader, CDAL version, API
 
 ### Manual works but Adaptive has no weather
 
-Check that the reader and core both show Build 046. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
+Check that the reader and core both show Build 048. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
 
 If the reader never sends a frame, the mod may have no reliable way to confirm gameplay. In that case it keeps automatic warnings off the loading screen. Open F10 and check `reader_status`, `reader_frames_missing` and the BSX log. The mod can flag an unavailable provider separately when BSX confirms the world is ready.
 
 ### Wind changes after switching characters or travelling
 
-Wait until you have control again. Release held shortcuts, then tap F10. Loading, death and cutscenes can pause the reader. The extra character-switch recovery path targets game executable **1.0.0.4014**. Other builds use the normal BSX path. A normal switch may need no recovery marker.
+Wait until you have control again. Release held shortcuts, then tap F10. Loading, death and cutscenes can pause the reader. The extra character-switch recovery path targets game executable **1.0.0.4014**. Other builds use BSX. Check bsx_field_recoveries for a confirmed recovery from the weather controller. A normal switch may need no recovery marker.
 
 After a large drop, the return begins gradually. A new storm can interrupt it. Check `switch_state`, `last_switch_guard` and `reader_status` if the panel stays unavailable after normal movement resumes.
 
