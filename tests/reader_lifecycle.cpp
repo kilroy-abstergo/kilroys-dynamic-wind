@@ -14,7 +14,7 @@ bsx_event_fn otherEvents[32]{};
 #endif
 bool earlyReady=false,failReady=false,failFrame=false;
 unsigned queries=0,playerReads=0,controllerReads=0;
-enum class Result { Live, Empty, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
+enum class Result { Live, Empty, FieldGap, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
     SlowPlayer, SlowController, SwapPlayer, SwapController, Nested, Stop, ShortCloud, BadCloud, OtherCloud, MissingCloud, MissingCount, DelayedCloud,
     ControllerWorldClosed, ThrowLookup, ThrowPlayer, ThrowController, ThrowAfterPause };
 void (*stopReader)()=nullptr;
@@ -58,6 +58,10 @@ bsx_result player(void* context,bsx_world_player_state_v1* out,char* why,size_t 
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
     out->world_ready=1;out->has_weather_mask=result!=Result::Empty;
     out->weather_mask=context==&replacement?32:17;
+    if(result==Result::FieldGap){
+        out->has_weather_mask=0;out->controlled_key=88;
+        out->has_cutscene=out->has_controlled_dead=1;
+    }
     if(result==Result::SlowPlayer)Sleep(1600);
     if(result==Result::SwapPlayer)active=&service;
     if(result==Result::Stop)stopReader();
@@ -84,6 +88,9 @@ bsx_result weather(void*,bsx_world_weather_v1* out,char* why,size_t size){
     ++controllerReads;
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
     out->has_weather_ctrl=1;if(result!=Result::MissingCount)out->override_count=3;
+    if(result==Result::FieldGap){
+        out->has_weather_mask=1;out->weather_mask=32;out->override_count=0;
+    }
     if(result!=Result::MissingCloud)out->cloudiness=.375f;
     if(result==Result::ShortCloud)out->struct_size=offsetof(bsx_world_weather_v1,cloudiness);
     if(result==Result::BadCloud)out->cloudiness=1.2f;
@@ -178,6 +185,16 @@ int wmain(int argc,wchar_t** argv){
     otherEvents[BSX_EVENT_TITLE_SCREEN](BSX_EVENT_TITLE_SCREEN,nullptr,nullptr);
     CHECK(next(0,2) && reportedGate()==unsigned(kilroy::Gate::Loading));
     ready();
+    active=&service;result=Result::FieldGap;
+    CHECK(next(0,1,1,0) && next(0,1,1,0));
+    result=Result::WorldNotReady;CHECK(next(0,0));
+    result=Result::FieldGap;
+    CHECK(next(0,1,1,0) && next(0,1,1,0) && next(32,1,1,0));
+    CHECK(reportedGate()==unsigned(kilroy::Gate::ProviderField));
+    otherEvents[BSX_EVENT_SAVE_LOAD](BSX_EVENT_SAVE_LOAD,nullptr,nullptr);
+    CHECK(next(0,1,1,0) && next(0,1,1,0) && next(0,1,1,0));
+    ready();
+    std::cout<<"PASS corroborated ready-world weather, pause resets and save barrier\n";
     std::cout<<"PASS provider-free readiness, load and title invalidate the diagnostic witness\n";
 #endif
     active=&replacement;
