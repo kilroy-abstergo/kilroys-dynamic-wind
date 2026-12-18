@@ -30,7 +30,7 @@ int main() try{
         const std::string legacy="[Atmosphere]\nSchema=2\n[Response]\nYield="+std::to_string(setting==1)+"\n";
         write_bytes(overridePath,legacy);
         SettingsRevision old{};auto profile=read_settings(overridePath,&old);
-        require(profile.valid && profile.wind.curve.cooperate==(setting==1),"legacy policy preserved");
+        require(profile.valid && profile.wind.curve.cooperate==2 && profile.needsSmartDefault,"upgrade starts Smart");
         for(int policy:{setting,2,1,0}){
             profile.wind.curve.cooperate=policy;
             require(persist_settings(overridePath,profile,&old),"save handoff");
@@ -40,6 +40,36 @@ int main() try{
     }
     write_bytes(overridePath,"[Atmosphere]\nSchema=2\n[Response]\nSmartYield=3\n");
     require(!read_settings(overridePath).valid,"invalid Smart option");
+    for(const auto* damaged:{"SmartDefaultApplied=3","SmartDefaultApplied=1\nsmartdefaultapplied=0",
+                             "SmartDefaultApplied=0\nYield=bad","SmartDefaultApplied=1\nSmartYield=3"}){
+        const auto input=std::string("[Atmosphere]\nSchema=2\nMode=Auto\n[Response]\n")+damaged+"\n";
+        write_bytes(overridePath,input);
+        SettingsRevision revBad{true,input};
+        require(!read_settings(overridePath).valid &&
+                persist_smart_default(overridePath,revBad)==SaveIssue::Invalid &&
+                read_bytes(overridePath)==input,"malformed upgrade data is never rewritten");
+    }
+    for(const auto* policy:{"Yield=1","Yield=0","Yield=0\nSmartYield=0","Yield=0\nSmartYield=1","SmartYield=0"}){
+        const auto plain=std::string("[Wind]\nMultiplier=0.37\n[Response]\n")+policy;
+        write_bytes(overridePath,plain);
+        SettingsRevision old{};
+        auto legacy=read_settings(overridePath,&old);
+        require(legacy.valid && legacy.legacy && legacy.needsSmartDefault && legacy.wind.curve.cooperate==2 &&
+            persist_smart_default(overridePath,old)==SaveIssue::None,"unversioned Smart migration");
+        auto after=read_settings(overridePath);
+        require(after.valid && after.legacy && after.wind.manual==.37f && !after.needsSmartDefault &&
+            after.wind.curve.cooperate==2 && read_bytes(overridePath).find("Schema=")==std::string::npos,
+            "unversioned profile retains mode and structure");
+    }
+    {
+        const std::string exact="[Atmosphere]\nSchema=2\nMode=Adaptive\n[Response]\nYield=1\nSmartYield=0\n;";
+        const auto input=exact+std::string(settings_io::maxBytes-exact.size(),'x');
+        write_bytes(overridePath,input);
+        SettingsRevision revFull{};
+        require(read_settings(overridePath,&revFull).wind.curve.cooperate==2 &&
+                persist_smart_default(overridePath,revFull)==SaveIssue::Invalid &&
+                read_bytes(overridePath)==input,"capacity guard never truncates a full profile");
+    }
     fs::remove(overridePath);
     const std::string original="\xef\xbb\xbf[Atmosphere]\nSchema=2\nMode=Manual\nCalm = '0.146'\n"
         "[Wind]\n  MULTIPLIER = \"0.2345\"  \n; player note\nExtra = \xe9\x9b\xaa!\n[Hotkeys]\nPanel=HOME\n"
