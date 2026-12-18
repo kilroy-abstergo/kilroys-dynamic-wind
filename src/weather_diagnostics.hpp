@@ -105,6 +105,7 @@ inline ReaderFiles reader_files(const std::filesystem::path& bin) {
     return result;
 }
 inline FieldState observed_field(const WeatherMessage& w,uint64_t now){
+    if(w.gate==Gate::Loading && w.at && !w.safe)return {FieldStatus::Paused,0,Weather::Unknown};
     if((w.unavailable || w.conflict) && fresh(w,now) && !world_paused(w,now))return {};
     return field_state(w,now);
 }
@@ -169,6 +170,45 @@ inline ReaderAdvice reader_advice(ReaderState state) {
     default:return {"unverified",L"Check access to BSX/plugins.","Unable to verify the weather reader file. Check the BSX plugins folder."};
     }
 }
+// One snapshot drives F10, menu status and the support report. A full
+// target can be a deliberate choice, unlike a native safety bypass.
+inline const char* adaptive_reason(const WindDisplay& v,ReaderState state,bool bypass) noexcept {
+    if(v.mode!=Mode::Adaptive)return "not_adaptive";
+    if(!v.operational)return issue_name(v.issue);
+    if(v.checkingOverride)return "checking_override_exit";
+    if(v.smartProbing)return "smart_checking_dry_field";
+    if(v.yielding)return "override_active";
+    if(state!=ReaderState::Live)return reader_advice(state).code;
+    if(bypass)return "native_bypass";
+    switch(v.full){
+    case FullTarget::Calm:return "calm_100";
+    case FullTarget::Storm:return "storm";
+    case FullTarget::StormExit:return "storm_exit_check";
+    case FullTarget::Handoff:return "weather_transition";
+    case FullTarget::WindOnly:return "wind_only_100";
+    case FullTarget::Response:return "weather_response_100";
+    case FullTarget::Rounded:return "rounded_target";
+    default:return v.actual==100 && v.target<100?"returning_to_target":
+                   v.smartScaling?"smart_scaling_confirmed_dry":"tracking";
+    }
+}
+// Remember brief gaps even if the next good sample beats the report writer.
+// A restored weather command is not proof of measured output recovery.
+struct AdaptiveHistory {
+    bool waiting=false;
+    uint64_t gaps=0,returns=0;
+    ReaderState lastGap=ReaderState::Unverified;
+    void observe(const WindDisplay& v,ReaderState reader,bool bypass) noexcept {
+        if(v.mode!=Mode::Adaptive || !v.operational || v.yielding ||
+           reader==ReaderState::Paused){waiting=false;return;}
+        if(reader!=ReaderState::Live){
+            if(!waiting)++gaps;
+            lastGap=reader;waiting=true;
+        }else if(waiting && !bypass){
+            ++returns;waiting=false;
+        }
+    }
+};
 inline std::string menu_status(const WindDisplay& v,ReaderState state) {
     if(v.issue==WindIssue::Settings && startup_notice(v.notice))return profile_advice(v.notice).detail;
     if(v.issue!=WindIssue::None){
@@ -178,11 +218,18 @@ inline std::string menu_status(const WindDisplay& v,ReaderState state) {
     }
     if(v.notice!=ProfileNotice::None)return profile_advice(v.notice).detail;
     if(v.checkingOverride)return "Native wind. Confirming the weather override has ended.";
+    if(v.smartProbing)return "Smart is checking one override for 3 seconds of steady dry field weather.";
+    if(v.smartScaling)return "Smart has resumed field scaling with one persistent override.";
     if(v.yielding)return "Native wind while a weather override is active.";
     if(v.field.status==FieldStatus::Paused)return "Native wind until gameplay resumes.";
     if(v.mode==Mode::Vanilla)return "Vanilla comparison. Native wind.";
     if(v.mode==Mode::Serenity)return "Serenity. Fixed wind target of 8%.";
     if(v.mode==Mode::Manual && !v.automatic)return "Manual wind. The weather reader is optional.";
+    if(state==ReaderState::Live && v.full!=FullTarget::None){
+        std::string status;
+        for(auto p=full_target_hint(v.full);p && *p;++p)status+=static_cast<char>(*p);
+        return status;
+    }
     if(state==ReaderState::Live && v.skyState!=SkyState::None){
         std::string status;
         for(auto p=sky_status(v.skyState);*p;++p)status+=static_cast<char>(*p);

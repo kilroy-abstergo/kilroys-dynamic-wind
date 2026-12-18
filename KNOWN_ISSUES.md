@@ -1,4 +1,14 @@
-# Troubleshooting · Build 048
+# Troubleshooting · Build 055
+
+## Smart and 100% wind
+
+When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed.
+
+Keep your INI. On the first load, Smart (Adaptive only) becomes the default for new and existing profiles, including those set to Keep scaling or Use native wind. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
+
+If a setting keeps reverting, check that your INI is writable and that your manager is not restoring an old copy. Restoring an old profile without the migration marker repeats the switch. For a manual INI edit with the game closed, keep SmartDefaultApplied=1 in [Response]. Use Yield=0 and SmartYield=0 for Keep scaling, Yield=1 and SmartYield=0 for Use native wind, or Yield=0 and SmartYield=1 for Smart.
+
+For a persistent 100% reading, check F10 and the local report for override_policy, smart_override_state, adaptive_reason and native_bypass. An override count cannot identify its owner. Persistent travel hangs remain under investigation.
 
 ### Adaptive shows BSX Safe Mode
 
@@ -22,7 +32,7 @@ If Manual still shows **Wind inactive**, check the ASI loader, CDAL version, API
 
 ### Manual works but Adaptive has no weather
 
-Check that the reader and core both show Build 048. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
+Check that the reader and core both show Build 055. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
 
 If the reader never sends a frame, the mod may have no reliable way to confirm gameplay. In that case it keeps automatic warnings off the loading screen. Open F10 and check `reader_status`, `reader_frames_missing` and the BSX log. The mod can flag an unavailable provider separately when BSX confirms the world is ready.
 

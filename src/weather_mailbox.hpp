@@ -6,7 +6,26 @@ namespace kilroy {
 // result filter never takes this lock or calls a weather API.
 // Keep an unavailable service distinct from a valid player sample with zero flags.
 // The service bit travels under the same lock as the sample, never across the public ABI.
-struct WeatherMessage : WeatherSample { bool unavailable=false, captured=false, conflict=false; };
+struct WeatherMessage : WeatherSample {
+    bool unavailable=false, captured=false, conflict=false;
+    Evidence evidence{};
+};
+// A reader can only offer the current controller field. The worker owns the
+// policy and re-evaluates freshness on every tick, including a stopped FRAME.
+inline WeatherMessage select_weather(WeatherMessage w,const WindSettings& settings,uint64_t now,bool operational,
+                                     bool smartApproved=false){
+    const auto& e=w.evidence;
+    w.smartScaling=smartApproved && operational && settings.mode==Mode::Adaptive && settings.curve.cooperate==2;
+    if(operational && settings.mode==Mode::Adaptive && (settings.curve.cooperate==0 || w.smartScaling) &&
+       (e.state==Proof::Brief || e.state==Proof::Confirmed) && w.gate==Gate::Normal &&
+       !w.mask && !e.player && dry_evidence(e.controller) && w.hasController && w.overrides==1 &&
+       w.captured && !w.conflict && !w.unavailable && !world_paused(w,now) && fresh(w,now) && now-w.at<=300){
+        w.gate=e.state==Proof::Brief?Gate::Bridge:Gate::Corroborated;
+        w.mask=e.controller;
+        w.cover=-1.f;
+    }
+    return w;
+}
 inline WeatherMessage weather_message(uint64_t now,unsigned mask,unsigned state,unsigned controller=0,unsigned overrides=0){
     const bool known=state==1 && controller==1;
     return {{now,state==1?mask:0,state!=0,known,known?overrides:0},state>1};
@@ -40,7 +59,7 @@ public:
             const auto& old=latest_;
             if(!old.conflict && old.mask==sample.mask && old.captured==sample.captured &&
                old.hasController==sample.hasController && old.overrides==sample.overrides &&
-               old.cover==sample.cover)return;
+               old.cover==sample.cover && old.evidence==sample.evidence && old.gate==sample.gate)return;
             const auto count=std::max(old.overrides,sample.overrides);
             if(old.conflict && old.overrides==count)return;
             sample=weather_message(sample.at,0,1,count?1:0,count);

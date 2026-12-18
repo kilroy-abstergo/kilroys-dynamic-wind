@@ -224,6 +224,10 @@ void recovery_run(State& s, WindMenu& menu){
 #include "day_session.hpp"
 #include "menu_perf.hpp"
 #include "backup_test.hpp"
+#include "adaptive_recovery.hpp"
+#include "adaptive_052.hpp"
+#include "smart_053.hpp"
+#include "defaults_054.hpp"
 int main(int argc,char** argv){
     try{
         const auto folder=fs::temp_directory_path()/(L"KDW-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
@@ -373,6 +377,9 @@ int main(int argc,char** argv){
             g_state=&repaired;
             recovery_run(repaired,menu);
         }
+        adaptive_recovery::run(folder);
+        recovery052::run(folder);
+        smart053::run(folder);
         monitor_worker::run(folder);
         health_stress::run(folder);
         mixed_session::run(folder);
@@ -380,6 +387,7 @@ int main(int argc,char** argv){
         menu_perf::redraw_checks();
         if(argc==2 && std::string(argv[1])=="--perf")menu_perf::run(folder);
         disk_fixture::run(folder);
+        defaults054::run(folder,argc==3 && std::string(argv[1])=="--profile-copy"?argv[2]:nullptr);
         if(argc==3 && std::string(argv[1])=="--day")day_session::run(folder,uint32_t(std::stoul(argv[2])));
         g_state=nullptr;
         fs::remove_all(folder);

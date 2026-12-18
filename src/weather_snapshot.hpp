@@ -2,8 +2,9 @@
 #include <bsx/world.h>
 #include <cstring>
 #include "switch_state.hpp"
+#include "weather_evidence.hpp"
 namespace kilroy {
-struct FieldReading {unsigned mask;unsigned state;Gate gate=Gate::Normal;uint32_t corroborationKey=0;}; // 0 unsafe world, 1 playable, 2 no service
+struct FieldReading {unsigned mask;unsigned state;Gate gate=Gate::Normal;uint32_t corroborationKey=0;unsigned present=0;}; // 0 unsafe world, 1 playable, 2 no service
 template<size_t N> inline bool world_not_ready(const char (&reason)[N]) noexcept {
     // Only an explicit complete reason confirms a pause. Generic failures
     // or truncated messages are not evidence the world has closed.
@@ -25,12 +26,60 @@ inline FieldReading observe_world(const bsx_world_service_v1* world) {
     if(bytes>=offsetof(Player,in_cutscene)+sizeof(s.in_cutscene) && s.has_cutscene && s.in_cutscene)return {0,0,Gate::Cutscene};
     if(bytes>=offsetof(Player,controlled_dead)+sizeof(s.controlled_dead) && s.has_controlled_dead && s.controlled_dead)return {0,0,Gate::Dead};
     if(bytes<offsetof(Player,weather_mask)+sizeof(s.weather_mask))return {0,2};
-    // Only a positively playable controlled character may use the second
-    // BSX snapshot. An explicit zero or unknown player mask takes precedence.
+    // A matching live player field can corroborate the controller before a
+    // dropout. An explicit blank, malformed flag or unknown mask breaks proof.
     const bool eligible=s.world_ready==1 && s.has_controlled_dead==1 && s.has_cutscene==1 &&
-        !s.has_weather_mask && s.controlled_key && s.controlled_key!=UINT32_MAX;
-    return {s.has_weather_mask?s.weather_mask:0,1,Gate::Normal,eligible?s.controlled_key:0};
+        (!s.has_weather_mask || (s.has_weather_mask==1 && s.weather_mask && !(s.weather_mask&~127u))) &&
+        s.controlled_key && s.controlled_key!=UINT32_MAX;
+    return {s.has_weather_mask?s.weather_mask:0,1,Gate::Normal,eligible?s.controlled_key:0,s.has_weather_mask};
 }
+// Independent of the original zero-override recovery. A single override
+// is usable only with the player's proof of agreement and a live controller.
+struct OverrideEvidence {
+    uint64_t generation=0,last=0,first=0;
+    uint32_t key=0,mask=0,direct=0;
+    bool priorPlayer=false;
+    Proof reset(Proof result) noexcept {*this={};return result;}
+    Proof read(bool allowed,uint64_t token,uint64_t at,const FieldReading& player,
+               bool known,unsigned count,unsigned ctl,bool hasMask) noexcept {
+        if(!allowed || !at)return reset(Proof::Barrier);
+        if(player.present>1 || (player.mask&~127u))return reset(Proof::Malformed);
+        if(player.present && !player.mask)return reset(Proof::Blank);
+        if(!player.corroborationKey || player.corroborationKey==UINT32_MAX)return reset(Proof::Unsafe);
+        if(!known)return reset(Proof::NoController);
+        if(!hasMask)return reset(Proof::NoMask);
+        if(!ctl || (ctl&~127u))return reset(Proof::InvalidMask);
+        if(player.mask && player.mask!=ctl)return reset(Proof::Conflict);
+        if(!count)return reset(player.mask?Proof::Primary:Proof::Missing);
+        if(count!=1)return reset(Proof::Multi);
+        if(!dry_evidence(ctl))return reset(Proof::NotDry);
+        // A direct pair can confirm the same dry field with the wind bit
+        // toggled. A controller-only reading may never change a single bit.
+        const bool sameField=mask==ctl || (player.mask && (mask^ctl)==4u);
+        const bool adjacent=last && generation==token && key==player.corroborationKey &&
+            sameField && at>last && at-last>=200 && at-last<=300;
+        if(!adjacent){
+            *this={};
+            if(!player.mask)return Proof::Unproven;
+            generation=token;key=player.corroborationKey;mask=ctl;first=at;
+        }
+        last=at;
+        if(player.mask){
+            mask=ctl;
+            priorPlayer=true;
+            if(direct<3)++direct;
+            if(direct==1)return Proof::Start;
+            return direct>=3 && at-first>=500?Proof::Agreement:Proof::Training;
+        }
+        const bool single=priorPlayer;
+        priorPlayer=false;
+        // A second consecutive omission needs stronger evidence. It cannot
+        // renew a one-off grace period on the strength of its own value.
+        if(single)return Proof::Brief;
+        if(direct>=3 && at-first>=500)return Proof::Confirmed;
+        return reset(Proof::Unproven);
+    }
+};
 struct ProviderRecovery {
     uint64_t generation=0,first=0,last=0;
     uint32_t key=0,flags=0,count=0;

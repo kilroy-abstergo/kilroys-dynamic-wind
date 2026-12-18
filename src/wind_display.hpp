@@ -84,6 +84,19 @@ inline const wchar_t* sky_status(SkyState state) noexcept {
     default:return L"";
     }
 }
+enum class FullTarget { None, Calm, Storm, StormExit, Handoff, WindOnly, Response, Rounded };
+inline const wchar_t* full_target_hint(FullTarget reason) noexcept {
+    switch(reason){
+    case FullTarget::Calm:return L"Calm is 100%. Lower Calm for less wind.";
+    case FullTarget::Storm:return L"Storms keep full native gust strength";
+    case FullTarget::StormExit:return L"Checking if the storm has passed.";
+    case FullTarget::Handoff:return L"Holding 100% during a weather change.";
+    case FullTarget::WindOnly:return L"Wind-only setting keeps full wind.";
+    case FullTarget::Response:return L"Weather response targets full wind.";
+    case FullTarget::Rounded:return L"Target rounds up to 100%.";
+    default:return nullptr;
+    }
+}
 struct WindDisplay {
     Mode mode = Mode::Manual, resume = Mode::Manual;
     FieldState field;
@@ -96,12 +109,30 @@ struct WindDisplay {
     ProfileNotice notice=ProfileNotice::None;
     SkyState skyState=SkyState::None;
     int observedCover=-1;
-    bool checkingOverride=false,guardActive=false;
+    bool checkingOverride=false,guardActive=false,smartProbing=false,smartScaling=false;
+    FullTarget full=FullTarget::None;
     bool operator==(const WindDisplay& b) const {
-        return guardActive==b.guardActive && checkingOverride==b.checkingOverride && skyState==b.skyState && observedCover==b.observedCover && notice==b.notice && weather_hint==b.weather_hint && issue==b.issue && mode == b.mode && resume == b.resume && field == b.field && actual == b.actual &&
+        return smartProbing==b.smartProbing && smartScaling==b.smartScaling &&
+               full==b.full && guardActive==b.guardActive && checkingOverride==b.checkingOverride && skyState==b.skyState && observedCover==b.observedCover && notice==b.notice && weather_hint==b.weather_hint && issue==b.issue && mode == b.mode && resume == b.resume && field == b.field && actual == b.actual &&
                target == b.target && preference == b.preference && operational == b.operational && automatic == b.automatic && pace==b.pace && yielding==b.yielding && transition==b.transition && resumeAuto==b.resumeAuto;
     }
 };
+inline FullTarget full_target(const WindDisplay& v,const WindSettings& settings,
+                              const Front& front,Response command) noexcept {
+    if(!v.operational || v.mode!=Mode::Adaptive || command.bypass || v.yielding ||
+       v.field.status!=FieldStatus::Live || v.field.kind==Weather::Unknown || v.target!=100)
+        return FullTarget::None;
+    if(command.target<1.f)return FullTarget::Rounded;
+    if(front.current==Weather::Storm)
+        return v.field.kind==Weather::Storm?FullTarget::Storm:FullTarget::StormExit;
+    if(v.transition)return FullTarget::Handoff;
+    if(front.current==Weather::Windy && settings.curve.windOnly==100)return FullTarget::WindOnly;
+    // Lowering Calm cannot lower a fully lifted snow/rain/fog target.
+    // During cloud tracking the cover can still leave room below the cap.
+    if(settings.calm==1.f && (adaptive_target(front.current,0.f,settings.curve)<1.f ||
+       (front.sky.active() && v.observedCover>=0 && v.observedCover<100)))return FullTarget::Calm;
+    return FullTarget::Response;
+}
 // Derive labels only from a live worker snapshot. A sunny field bit is
 // not proof of zero cloud. Never show an estimate as a raw measurement.
 inline void describe_sky(WindDisplay& v,const WindSettings& s,const Front& f,const WeatherSample& w) noexcept {

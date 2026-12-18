@@ -9,6 +9,8 @@ namespace {
 const bsx_interface* host=nullptr;
 using kilroy::Gate;
 using Publish4=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate);
+using Publish5=unsigned (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate,
+                                   unsigned,unsigned,kilroy::Proof);
 using Probe=Gate (__cdecl*)(kilroy::SwitchStability*,ULONGLONG,ULONGLONG,kilroy::SwitchReading*);
 using Publish2=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned);
 using Publish3=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG);
@@ -21,6 +23,9 @@ bool hasFrame=false,entered=false;
 kilroy::SwitchGuard signals;
 std::mutex signalsLock;
 kilroy::ProviderRecovery providerRecovery;
+kilroy::OverrideEvidence overrideEvidence;
+ULONGLONG loadAt=0; // protected by signalsLock
+bool bsxOnlyPath=false; // frame thread, set by V5 after the core has identified the path
 kilroy::SwitchStability stable; // FRAME thread only
 constexpr uint32_t watches[]={BSX_EVENT_SAVE_LOAD,BSX_EVENT_TITLE_SCREEN,BSX_EVENT_LOAD_REQUEST,
                               BSX_EVENT_MOVIE,BSX_EVENT_MOVIE_AFTER};
@@ -34,6 +39,7 @@ void signal(uint32_t event,const void* payload,void*){
         break;
     }
     case BSX_EVENT_LOAD_REQUEST:{
+        loadAt=GetTickCount64();
         auto r=static_cast<const bsx_load_request_event*>(payload);
         signals.request(r && r->struct_size>=sizeof(*r) && r->requested_stage!=2 && r->requested_stage!=255);
         break;
@@ -46,14 +52,16 @@ void unwatch(){
     while(subscribed)host->unsubscribe(host->self,watches[--subscribed],signal);
 }
 void reset_reader(){
-    {std::lock_guard<std::mutex> lock(signalsLock);signals.reset();}
-    stable={};providerRecovery={};
+    {std::lock_guard<std::mutex> lock(signalsLock);signals.reset();loadAt=0;}
+    stable={};providerRecovery={};overrideEvidence={};bsxOnlyPath=false;
     ++epoch;host=nullptr;entered=false;hasFrame=false;last=0;
 }
 struct Observation {
     kilroy::FieldReading field{0,2};
     bool known=false;
     unsigned overrides=0,providerMask=0;
+    bool hasMask=false;
+    kilroy::Evidence evidence;
     float cover=-1.f,providerCover=-1.f;
     ULONGLONG captured=0;
     const bsx_world_service_v1* provider=nullptr; // borrowed for this FRAME only
@@ -99,9 +107,13 @@ Observation observe(bool withController,ULONGLONG token){
             (!controller.struct_size || controller.struct_size>=offsetof(bsx_world_weather_v1,override_count)+sizeof(controller.override_count)) &&
             controller.has_weather_ctrl && controller.override_count!=untouched;
         if(sample.known)sample.overrides=controller.override_count;
+        sample.hasMask=sample.known && controller.has_weather_ctrl==1 && controller.has_weather_mask==1 &&
+            controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask);
+        if(sample.hasMask)sample.evidence.controller=controller.weather_mask;
         if(sample.field.corroborationKey && sample.known && controller.has_weather_ctrl==1 &&
            controller.has_weather_mask==1 && !sample.overrides &&
-           controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask))
+           controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask) &&
+           (!sample.field.mask || sample.field.mask==controller.weather_mask))
             sample.providerMask=controller.weather_mask;
         // V3 uses the existing controller read. An absent or truncated tail
         // must not look like clear sky. A mask mismatch can occur mid-transition.
@@ -123,20 +135,30 @@ void publish_weather(bool shuttingDown){
     const auto publish2=reinterpret_cast<Publish2>(GetProcAddress(core,"KilroyPublishWorldV2"));
     const auto publish3=reinterpret_cast<Publish3>(GetProcAddress(core,"KilroyPublishWorldV3"));
     const auto publish4=reinterpret_cast<Publish4>(GetProcAddress(core,"KilroyPublishWorldV4"));
+    const auto publish5=reinterpret_cast<Publish5>(GetProcAddress(core,"KilroyPublishWorldV5"));
     const auto probe=reinterpret_cast<Probe>(GetProcAddress(core,"KilroySwitchSampleV1"));
-    if(publish||publish2||publish3||publish4){
+    if(publish||publish2||publish3||publish4||publish5){
         kilroy::SwitchGuard before;
-        {std::lock_guard<std::mutex> lock(signalsLock);before=signals;}
+        ULONGLONG request=0;
+        {std::lock_guard<std::mutex> lock(signalsLock);before=signals;request=loadAt;}
+        const bool travelling=publish5 && bsxOnlyPath && request && entered && !shuttingDown;
         Observation sample;
-        if(!shuttingDown && entered){
+        // BSX-only travel: avoid both getters during the initial load. READY
+        // clears the fence immediately. A timeout permits a read, never play.
+        const bool closedWorld=publish5 && bsxOnlyPath && entered && before.closed && !shuttingDown;
+        if(closedWorld || (travelling && GetTickCount64()-request<2000)){
+            sample.field={0,0,Gate::Loading};
+        }else if(!shuttingDown && entered){
             // Do not let a C++ exception in a borrowed provider escape the
             // FRAME callback or skip the core release. Retry at normal cadence.
-            try{sample=observe(publish4 || publish3 || publish2,token);}
+            try{sample=observe(publish5 || publish4 || publish3 || publish2,token);}
             catch(...){sample={};}
         }
         // A missing provider, valid cutscene or closed title/save must never
         // be promoted to play just because a timeout has elapsed.
-        if(token==epoch && publish4){
+        if(token==epoch && (publish4 || publish5)){
+            if(travelling && (sample.field.gate==Gate::NotReady || sample.field.state==2))
+                sample.field={0,0,Gate::Loading};
             const bool gap=sample.field.gate==Gate::NotReady;
             const auto now=GetTickCount64();
             if(gap && probe && sample.captured && now-sample.captured<=250){
@@ -169,21 +191,28 @@ void publish_weather(bool shuttingDown){
             }else stable={};
             if(token==epoch){
                 std::lock_guard<std::mutex> lock(signalsLock);
-                // This branch can only supplement a *missing* weather field on
-                // a playable snapshot. A denied readiness check stays denied.
-                const bool corroborate=!shuttingDown && entered && !signals.closed && !signals.movies &&
+                // Train on fresh controller evidence during agreement too.
+                // Never replace an explicit player field or replay a prior mask.
+                const bool eligible=!shuttingDown && entered && !signals.closed && !signals.movies &&
                     before.generation==signals.generation && subscribed==sizeof(watches)/sizeof(*watches) &&
-                    sample.field.state==1 && sample.field.gate==Gate::Normal && !sample.field.mask &&
-                    sample.providerMask && GetTickCount64()-sample.captured<=250;
+                    sample.field.state==1 && sample.field.gate==Gate::Normal &&
+                    sample.captured && GetTickCount64()-sample.captured<=250;
+                auto& proof=sample.evidence;
+                proof.player=sample.field.mask;
+                proof.state=overrideEvidence.read(eligible && publish5,before.generation,sample.captured,
+                    sample.field,sample.known,sample.overrides,proof.controller,sample.hasMask);
+                const bool corroborate=eligible && sample.providerMask;
                 if(!corroborate)providerRecovery={};
                 else if(providerRecovery.confirm(before.generation,sample.captured,
-                         sample.field.corroborationKey,sample.providerMask)){
+                         sample.field.corroborationKey,sample.providerMask) && !sample.field.mask){
                     sample.field.mask=sample.providerMask;
                     sample.cover=sample.providerCover;
                     sample.field.gate=Gate::ProviderField;
+                    proof.state=kilroy::Proof::ClearBackup;
                 }
                 if(before.generation!=signals.generation){
-                    sample={{0,0,Gate::Changing}};stable={};
+                    const bool loading=publish5 && bsxOnlyPath && (loadAt || signals.closed);
+                    sample={{0,0,loading?Gate::Loading:Gate::Changing}};stable={};
                 }else if(sample.field.state==2){
                     // Do not manufacture a player sample, weather or a switch.
                     // Retain V1-V3 semantics. Revoke the witness on every load.
@@ -194,13 +223,17 @@ void publish_weather(bool shuttingDown){
                 }else if(!sample.field.state){
                     signals.readyForService=false;
                 }else if(!gap && sample.field.state==1 && !signals.closed){
+                    if(eligible)loadAt=0;
                     signals.playable();
                 }
             }
         }
         // Dropping a superseded frame preserves a newer pause or unload.
         if(token==epoch){
-            if(publish4)publish4(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,
+            if(publish5)bsxOnlyPath=publish5(sample.field.mask,sample.field.state,sample.known?1u:0u,
+                sample.overrides,sample.cover,sample.captured,sample.field.gate,
+                sample.evidence.player,sample.evidence.controller,sample.evidence.state)==1;
+            else if(publish4)publish4(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,
                 sample.cover,sample.captured,sample.field.gate);
             else if(publish3)publish3(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,sample.cover,sample.captured);
             else if(publish2)publish2(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides);
@@ -212,8 +245,8 @@ void publish_weather(bool shuttingDown){
 void world_ready(uint32_t,const void*,void*){
     // WORLD_READY precedes FRAME. Repeated deliveries must not defeat the
     // four Hz limit. No service getter runs until an actual readiness event.
-    ++epoch;entered=true;stable={};providerRecovery={};
-    std::lock_guard<std::mutex> lock(signalsLock);signals.ready();
+    ++epoch;entered=true;stable={};providerRecovery={};overrideEvidence={};
+    std::lock_guard<std::mutex> lock(signalsLock);signals.ready();loadAt=0;
 }
 
 void frame(uint32_t,const void*,void*){

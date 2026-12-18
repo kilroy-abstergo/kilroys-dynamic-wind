@@ -36,8 +36,11 @@ inline const wchar_t* wind_detail(const WindDisplay& v) {
     if (!v.operational) return issue_hint(v.issue);
     if(v.notice!=ProfileNotice::None)return profile_advice(v.notice).brief;
     if(v.checkingOverride)return L"Checking for a stable return to field weather.";
+    if(v.smartProbing)return L"Smart checking one override for steady weather.";
     if(v.yielding)return L"Weather override active. Scaling paused.";
     if(v.guardActive)return L"Gust Guard is softening a sustained gust";
+    if(const auto hint=full_target_hint(v.full))return hint;
+    if(v.smartScaling)return L"Smart scaling with one steady override.";
     if(v.field.status==FieldStatus::Live && v.skyState!=SkyState::None)
         return sky_status(v.skyState);
     if(v.transition)return L"Waiting for a stable weather reading.";
@@ -62,7 +65,8 @@ inline const wchar_t* wind_detail(const WindDisplay& v) {
     }
 }
 inline std::wstring wind_detail_line(const WindDisplay& v) {
-    if(v.operational && !v.yielding && !v.transition && v.mode==Mode::Adaptive &&
+    if((v.full==FullTarget::None || v.full==FullTarget::Storm) &&
+       v.operational && !v.yielding && !v.transition && v.mode==Mode::Adaptive &&
        v.issue==WindIssue::None && v.notice==ProfileNotice::None && v.field.status==FieldStatus::Live &&
        (v.skyState==SkyState::None || v.skyState==SkyState::RainGust) && v.observedCover>=0 && v.observedCover<=100){
         const auto kind=v.field.kind;

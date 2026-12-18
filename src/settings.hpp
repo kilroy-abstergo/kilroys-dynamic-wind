@@ -17,6 +17,7 @@ struct Settings {
     PadBindings pads{};
     bool automatic=true, hud=true, welcome=true, keysOn=true, legacy=false;
     bool valid=true, bindingsOK=true;
+    bool needsSmartDefault=false; // transient, never a user-facing switch
     Level level=Level::Info;
     HudOptions displayOptions{};
 };
@@ -161,7 +162,7 @@ class Profile {
     struct Slot {const wchar_t* key=nullptr;size_t pos=absent,length=0;};
     struct Section {
         const wchar_t* name;
-        Slot keys[(ActionCount+1>13)?ActionCount+1:13]{};
+        Slot keys[(ActionCount+1>14)?ActionCount+1:14]{};
         size_t insert=absent;
         Slot* find(std::wstring_view key){
             for(auto& s:keys)if(s.key && same(key,s.key))return &s;
@@ -171,7 +172,7 @@ class Profile {
     Section sections[7]{
         {L"Wind",{{L"Enabled"},{L"Multiplier"}}},
         {L"Atmosphere",{{L"Schema"},{L"Mode"},{L"Calm"},{L"Resume"},{L"ResumeAuto"}}},
-        {L"Response",{{L"Cloud"},{L"Fog"},{L"Rain"},{L"Snow"},{L"Pace"},{L"Yield"},{L"SmartYield"},{L"FollowClouds"},{L"CloudGust"},{L"RainGust"},{L"Breeze"},{L"WindOnly"},{L"GustGuard"}}},
+        {L"Response",{{L"Cloud"},{L"Fog"},{L"Rain"},{L"Snow"},{L"Pace"},{L"Yield"},{L"SmartYield"},{L"FollowClouds"},{L"CloudGust"},{L"RainGust"},{L"Breeze"},{L"WindOnly"},{L"GustGuard"},{L"SmartDefaultApplied"}}},
         {L"Hotkeys",{{L"Enabled"}}},{L"Gamepad"},
         {L"HUD",{{L"Enabled"},{L"StartupBanner"},{L"Scale"},{L"PositionX"},{L"PositionY"},{L"Opacity"},{L"Quality"},{L"Precipitation"},{L"Lightning"},{L"Aura"},{L"Cinematic"},{L"Profile"}}},{L"Diagnostics",{{L"Level"}}}
     };
@@ -267,7 +268,7 @@ public:
         const auto* slot=g?g->find(key):nullptr;
         if(!slot){valid=false;return fallback;}
         if(slot->pos==absent)return fallback;
-        if(!same(key,L"Schema"))hasSetting=true;
+        if(!same(key,L"Schema") && !same(key,L"SmartDefaultApplied"))hasSetting=true;
         else if(!slot->length)valid=false;
         if(slot->length>=255)return L"<invalid>";
         return data.substr(slot->pos,slot->length);
@@ -339,13 +340,16 @@ inline Settings parse_settings(settings_io::Profile& ini){
     auto& curve=c.wind.curve;
     percent(L"Cloud",curve.cloud);percent(L"Fog",curve.fog);percent(L"Rain",curve.rain);percent(L"Snow",curve.snow);
     percent(L"Pace",curve.pace,2);
-    // Keep the original 0/1 key readable on rollback. An explicit legacy
-    // choice wins. With no choice, use the new Adaptive-only policy.
+    // A pre-054 Yield=0 cannot distinguish an inherited default from a saved
+    // choice. Adopt Smart once per profile. Never key this to the build number.
     const bool hasPolicy=ini.get(L"Response",L"Yield",L"-")!=L"-";
+    const bool hasSmart=ini.get(L"Response",L"SmartYield",L"-")!=L"-";
+    const bool applied=boolean(L"Response",L"SmartDefaultApplied",false);
     int allModes=0;
     percent(L"Yield",allModes,1);
     const bool smart=boolean(L"Response",L"SmartYield",!hasPolicy);
-    curve.cooperate=allModes?1:smart?2:0;
+    c.needsSmartDefault=!applied && (hasPolicy || hasSmart);
+    curve.cooperate=!applied?2:allModes?1:smart?2:0;
     percent(L"FollowClouds",curve.followClouds,1);
     percent(L"Breeze",curve.breeze);
     percent(L"CloudGust",curve.cloudGust);
@@ -525,6 +529,30 @@ inline bool matches(const Settings& c,const Settings& saved){
            a.curve.windOnly==b.curve.windOnly && a.curve.gustGuard==b.curve.gustGuard;
 }
 } // namespace settings_io
+// The passive upgrade may only patch the policy. No normalisation of other
+// settings, new sections, default bindings, or changes to schema or game mode.
+inline SaveIssue persist_smart_default(const fs::path& path,SettingsRevision& before){
+    if(!before.exists)return SaveIssue::Conflict;
+    settings_io::Profile ini(before.bytes);
+    const auto source=parse_settings(ini);
+    if(!source.valid || !source.bindingsOK || !source.needsSmartDefault)return SaveIssue::Invalid;
+    if(!ini.put(L"Response",L"Yield",L"0") || !ini.put(L"Response",L"SmartYield",L"1") ||
+       !ini.put(L"Response",L"SmartDefaultApplied",L"1"))return SaveIssue::Invalid;
+    SettingsRevision next{true,ini.encode()};
+    if(next.bytes.size()>settings_io::maxBytes)return SaveIssue::Invalid;
+    settings_io::Profile verify(next.bytes);
+    auto parsed=parse_settings(verify);
+    if(parsed.legacy!=source.legacy || parsed.needsSmartDefault || parsed.wind.curve.cooperate!=2 ||
+       parsed.hud!=source.hud || parsed.welcome!=source.welcome || parsed.keysOn!=source.keysOn ||
+       parsed.level!=source.level)return SaveIssue::Invalid;
+    parsed.legacy=false; // compare values only, the schema was checked above
+    if(!settings_io::matches(source,parsed))return SaveIssue::Invalid;
+    static std::atomic<unsigned long> seq{0};
+    const fs::path tmp=path.wstring()+L".smart."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(++seq)+L".tmp";
+    const auto result=settings_io::replace_file(path,tmp,before,next.bytes);
+    if(result==SaveIssue::None)before=std::move(next);
+    return result;
+}
 inline bool persist_settings(const fs::path& path,const Settings& c,SettingsRevision* revision=nullptr,SaveIssue* issue=nullptr){
     const auto fail=[&](SaveIssue error){if(issue)*issue=error;return false;};
     if(!valid_hud(c.displayOptions) || !c.valid || !c.bindingsOK || !valid_factor(c.wind.manual) || !valid_factor(c.wind.calm))return fail(SaveIssue::Invalid);
@@ -559,7 +587,8 @@ inline bool persist_settings(const fs::path& path,const Settings& c,SettingsRevi
         return saveResponse(key,value);
     };
     ok=ok && saveResponse(L"Cloud",curve.cloud) && saveResponse(L"Fog",curve.fog) && saveResponse(L"Rain",curve.rain)
-        && saveResponse(L"Snow",curve.snow) && saveResponse(L"Pace",curve.pace) && saveResponse(L"Yield",curve.cooperate==1) && optionalResponse(L"SmartYield",curve.cooperate==2)
+        && saveResponse(L"Snow",curve.snow) && saveResponse(L"Pace",curve.pace) && saveResponse(L"Yield",curve.cooperate==1)
+        && saveResponse(L"SmartYield",curve.cooperate==2) && saveResponse(L"SmartDefaultApplied",1)
        && optionalResponse(L"FollowClouds",curve.followClouds) && optionalResponse(L"CloudGust",curve.cloudGust)
        && optionalResponse(L"RainGust",curve.rainGust) && optionalResponse(L"Breeze",curve.breeze)
        && optionalResponse(L"GustGuard",curve.gustGuard)

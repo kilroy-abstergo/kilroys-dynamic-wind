@@ -119,7 +119,7 @@ if(!(Test-WindEntry $core)){
         Write-WindCheck 'Core build' 'Review' "Expected build $($ExpectedBuild.ToString('D3')). Found '$coreVersion'. $coreFix"
     }
 }
-$pair=@{'0.9.1'='0.7.1';'0.9.2'='0.7.2'}
+$pair=@{'0.9.1'='0.7.1';'0.9.2'='0.7.2';'0.10.0'='0.8.0'}
 $expectedBsx=$null
 if(Test-WindEntry 'cdal.dll'){
     $cdalInfo=Get-WindVersion $files['cdal.dll']
@@ -199,10 +199,11 @@ if($Adaptive -or (Test-WindEntry $reader)){
     # A missing or unknown CDAL does not hide a mismatch within BSX.
     $targetLua=if($expectedBsx){$expectedBsx}else{$bsx}
     if($targetLua -and (Test-WindEntry $lua)){
-        # BSX.Lua lacks a version resource. Only identify the two verified release copies.
+        # BSX.Lua lacks a version resource. Only identify verified release copies.
         $luaVersions=@{
             'F3EB21791BBED063939AE2CBF918BAE6BFC5D8F7FDF10A8BA1D33E810D080A95'='0.7.1'
             '053DD324D00109E51A2A6906D862D0B63DF0F0BCBCDE9EE80C79B440735FBBC6'='0.7.2'
+            '1A4EE161FE31DB3FE6A563B996C4FB20025796909D03A963528DD4722416FCC8'='0.8.0'
         }
         $luaVersion=$luaVersions[(Get-WindDigest $files[$lua])]
         if(!$files[$lua].Length){Write-WindCheck 'BSX.Lua pair' 'Review' 'BSX.Lua.dll is empty. Restore it from the matching BSX archive.'}
