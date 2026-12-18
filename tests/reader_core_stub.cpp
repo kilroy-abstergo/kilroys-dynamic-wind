@@ -53,4 +53,17 @@ extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned m,un
     lastGate=g;
     version=(m==16 && s==1 && g!=Gate::Recovered)?0:4;
 }
+#ifdef CHECK_V5
+#include "../src/weather_evidence.hpp"
+static Evidence seen{};
+extern "C" __declspec(dllexport) unsigned ReceivedProof(){
+    return seen.controller==32 && !seen.player?unsigned(seen.state):0;
+}
+extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned m,unsigned s,unsigned c,unsigned n,
+        float cover,unsigned long long stamp,Gate g,unsigned player,unsigned ctl,Proof proof){
+    seen={player,ctl,proof};
+    KilroyPublishWorldV4(m,s,c,n,cover,stamp,g);
+    return 0; // switch-capable mock
+}
+#endif
 #endif

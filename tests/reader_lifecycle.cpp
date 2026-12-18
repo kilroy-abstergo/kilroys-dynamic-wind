@@ -1,6 +1,7 @@
 #include <windows.h>
 #ifdef CHECK_V4
 #include "../src/switch_state.hpp"
+#include "../src/weather_evidence.hpp"
 #endif
 #include <bsx/bsx.h>
 #include <bsx/world.h>
@@ -13,8 +14,9 @@ bsx_event_fn onFrame=nullptr,onReady=nullptr;
 bsx_event_fn otherEvents[32]{};
 #endif
 bool earlyReady=false,failReady=false,failFrame=false;
+unsigned fieldOverride=0;
 unsigned queries=0,playerReads=0,controllerReads=0;
-enum class Result { Live, Empty, FieldGap, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
+enum class Result { Live, Empty, FieldGap, FieldAgrees, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
     SlowPlayer, SlowController, SwapPlayer, SwapController, Nested, Stop, ShortCloud, BadCloud, OtherCloud, MissingCloud, MissingCount, DelayedCloud,
     ControllerWorldClosed, ThrowLookup, ThrowPlayer, ThrowController, ThrowAfterPause };
 void (*stopReader)()=nullptr;
@@ -58,8 +60,8 @@ bsx_result player(void* context,bsx_world_player_state_v1* out,char* why,size_t 
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
     out->world_ready=1;out->has_weather_mask=result!=Result::Empty;
     out->weather_mask=context==&replacement?32:17;
-    if(result==Result::FieldGap){
-        out->has_weather_mask=0;out->controlled_key=88;
+    if(result==Result::FieldGap || result==Result::FieldAgrees){
+        out->has_weather_mask=result==Result::FieldAgrees;out->weather_mask=32;out->controlled_key=88;
         out->has_cutscene=out->has_controlled_dead=1;
     }
     if(result==Result::SlowPlayer)Sleep(1600);
@@ -88,8 +90,8 @@ bsx_result weather(void*,bsx_world_weather_v1* out,char* why,size_t size){
     ++controllerReads;
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
     out->has_weather_ctrl=1;if(result!=Result::MissingCount)out->override_count=3;
-    if(result==Result::FieldGap){
-        out->has_weather_mask=1;out->weather_mask=32;out->override_count=0;
+    if(result==Result::FieldGap || result==Result::FieldAgrees){
+        out->has_weather_mask=1;out->weather_mask=32;out->override_count=fieldOverride;
     }
     if(result!=Result::MissingCloud)out->cloudiness=.375f;
     if(result==Result::ShortCloud)out->struct_size=offsetof(bsx_world_weather_v1,cloudiness);
@@ -191,6 +193,22 @@ int wmain(int argc,wchar_t** argv){
     result=Result::FieldGap;
     CHECK(next(0,1,1,0) && next(0,1,1,0) && next(32,1,1,0));
     CHECK(reportedGate()==unsigned(kilroy::Gate::ProviderField));
+    ready();result=Result::FieldAgrees;
+    CHECK(next(32,1,1,0) && next(32,1,1,0) && reportedGate()==unsigned(kilroy::Gate::Normal));
+    result=Result::FieldGap;
+    CHECK(next(32,1,1,0) && reportedGate()==unsigned(kilroy::Gate::ProviderField));
+    std::cout<<"PASS intermittent gap after matching player and controller samples\n";
+#ifdef CHECK_V5
+    auto proof=reinterpret_cast<unsigned(*)()>(GetProcAddress(core,"ReceivedProof"));
+    CHECK(proof);
+    fieldOverride=1;result=Result::FieldAgrees;
+    CHECK(next(32,1,1,1) && next(32,1,1,1) && next(32,1,1,1));
+    result=Result::FieldGap;
+    CHECK(next(0,1,1,1) && proof()==unsigned(kilroy::Proof::Brief));
+    CHECK(next(0,1,1,1) && proof()==unsigned(kilroy::Proof::Confirmed));
+    fieldOverride=0;
+    std::cout<<"PASS V5 real DLL, value-only override evidence, worker owns policy\n";
+#endif
     otherEvents[BSX_EVENT_SAVE_LOAD](BSX_EVENT_SAVE_LOAD,nullptr,nullptr);
     CHECK(next(0,1,1,0) && next(0,1,1,0) && next(0,1,1,0));
     ready();
