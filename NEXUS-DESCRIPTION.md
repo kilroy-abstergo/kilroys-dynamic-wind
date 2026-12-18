@@ -1,10 +1,18 @@
 # Kilroy's Dynamic Wind
 
-**Wind and Weather · Version 1.8.42 · Build 048**
+**Wind and Weather · Version 1.8.49 · Build 055**
 
 I made this after watching a patch of grass try to leave Pywel on a perfectly sunny afternoon. The tree beside it looked packed too.
 
 Choose how much wind you want on a clear day and let storms build back up. The game keeps control of the weather, gust timing and direction. Kilroy scales the environmental wind strength.
+
+## Smart Adaptive in Build 055
+
+When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed.
+
+Keep your INI. On the first load, Smart (Adaptive only) becomes the default for new and existing profiles, including those set to Keep scaling or Use native wind. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
+
+F10 now explains why wind can stay at 100%. Adaptive can recover from brief weather gaps. The reader pauses briefly after travel requests on 1.0.0.4090. The fast travel hang is still under investigation.
 
 ## Try it in a minute
 
@@ -27,7 +35,7 @@ A fresh Auto profile starts at 15% Manual. With the matching weather reader inst
 
 **Quieter feedback.** Manual adjustments still show the slider. Ordinary weather changes and successful saves stay quiet. Persistent problems and repeated short faults can show one readable warning.
 
-**More control.** Smart lets Adaptive step aside during a reported weather override. Gust Guard can soften sustained dry gusts. Wind-only lift lets you tune the pure wind flag, which can also represent dust storms.
+**More control.** Use native wind yields to every reported override. Gust Guard can soften sustained dry gusts. Wind-only lift lets you tune the pure wind flag, which can also represent dust storms.
 
 ## Choose one installation method
 
@@ -37,12 +45,12 @@ Close the game first. Back up your Kilroy binaries and settings outside the game
 - **Vortex** · Install Atmosphere with the [Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Choose Core only or Core and Adaptive weather, then enable and deploy.
 - **DMM** · Import DMM Core in Mods → Import and enable it under ASI Mods. For Adaptive, extract DMM Reader manually and merge its bin64 folder into the game root. Only the DMM Core ZIP goes into the manager.
 
-If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 048 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
+If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 055 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
 
 ## What you need
 
 - **Core** · An x64 ASI loader, Microsoft Visual C++ x64 runtime and [CDAL](https://www.nexusmods.com/crimsondesert/mods/4659) with API 10+, the required exports and a matching game database.
-- **Adaptive** · The matching reader and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use both at 0.7.2 with CDAL 0.9.2, or both at 0.7.1 with CDAL 0.9.1. Enable WorldReady and SnapshotProvider.
+- **Adaptive** · The matching reader and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Enable WorldReady and SnapshotProvider.
 - **Optional** · [Crimson Mod Menu](https://www.nexusmods.com/crimsondesert/mods/4701) for F5 settings, HUD layout and controller bindings. Use borderless or windowed mode for the HUD.
 
 ## Default shortcuts

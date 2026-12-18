@@ -6,7 +6,7 @@ Start with **Auto** and load outdoors. On a fresh installation it uses 15% Manua
 
 - **A gentler afternoon**. Set Adaptive Calm to 10%. With the default 12% Cloud lift, a cloudy reading targets about 21%. This is expected. The lift acts on the remaining 90 percentage points.
 - **A longer transition**. Choose Steady or Cinematic in Response. Classic, Steady and Cinematic normally wait for 0.25, 0.5 and 1.25 seconds of consistent readings before accepting a changed weather target. Storms can interrupt that wait.
-- **Room for another weather controller**. Choose Smart to yield in Adaptive, Keep scaling to retain the multiplier or Use native wind to yield in every mode while a fresh override is reported. The override count cannot identify its owner.
+- **Weather overrides**. When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed. Choose Keep scaling to retain the multiplier or Use native wind to yield to all fresh overrides. The count cannot identify the owner.
 
 ## Optional response controls
 

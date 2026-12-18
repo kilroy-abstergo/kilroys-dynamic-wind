@@ -1,3 +1,11 @@
+# Build 055 validation
+
+The release uses the Smart Adaptive logic from the 054 preview. The version and release channel changed. The maintenance build and a separate build of the public source passed all 16 CTest cases each. The maintenance build also passed 17 stress suites and a simulated day of 5,400,000 worker ticks. The reader lifecycle tests covered five interface versions.
+
+The settings tests cover fresh installs, old override settings, both alternative policies saved through menu callbacks, three restarts, save conflicts and a user edit arriving while the migration is writing. The package tests include the FOMOD schema, clean install, repeated upgrade, preserving the INI, rollback, duplicate files and mixed components.
+
+Isolated tests covered CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, and CDAL 0.9.2 with both at 0.7.2. The BSX host stayed idle and reader callbacks used fixtures. These checks do not establish in-game stability. The reported fast travel hang and recovery in every case of persistent full wind remain unconfirmed.
+
 # Build 048 validation
 
 The release uses the same wind and reader code as the 047 preview. The version and channel identify the public build. Offline tests cover service loss, delayed callbacks, three matching controller samples, settings and shortcut handling. The replay includes 10,000 BSX-only transitions, 10,000 recovery cycles and 10,000 character switch cycles using synthetic data.

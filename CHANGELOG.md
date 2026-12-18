@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.49 | Build 055
+
+- Smart can bring Adaptive back from 100% wind when a single override persists in dry weather. It waits for at least three seconds of matching readings. It never clears the override.
+- Smart is on by default for new and existing profiles. The switch happens once. Save a different Weather overrides choice in F5 and it stays selected.
+- Adaptive can bridge brief gaps in player weather using recent matching controller readings. Classic recovers faster after a reader interruption.
+- F10 explains when wind is at full strength or Smart is checking an override. Confirmed faults can replace Initializing. Loading, menus and repeated warnings are handled more quietly.
+- On game build 1.0.0.4090 the reader pauses briefly after a travel request. A fast travel hang remains under investigation.
+- Added checks for CDAL 0.10.0 with BSX and BSX.Lua 0.8.0 and for mismatched components. The previous 0.9.2 and 0.7.2 combination was also tested offline.
+
 ## 1.8.42 | Build 048
 
 - Adaptive can recover a missing player weather reading after three matching BSX weather samples over at least half a second. It waits for player control and respects loading screens, cutscenes and active weather overrides.
