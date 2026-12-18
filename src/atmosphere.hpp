@@ -2,6 +2,7 @@
 #include "wind_core.hpp"
 #include <string_view>
 #include "switch_state.hpp"
+#include "weather_evidence.hpp"
 
 namespace kilroy {
 enum class Mode {Adaptive, Manual, Serenity, Vanilla};
@@ -90,7 +91,28 @@ struct WeatherSample {
     float cover=-1.f; // Missing in V1/V2. A real zero is clear sky.
     WeatherHistory history{};
     Gate gate=Gate::Normal;
+    bool smartScaling=false; // worker-local decision, never published by BSX
 };
+// Only the source of a corroborated field changed. The current sample is
+// real, and the mailbox must not have skipped a poll or seen a barrier.
+inline bool same_weather_stream(const WeatherSample& a,const WeatherSample& b) noexcept {
+    if(bridged(a.gate)||bridged(b.gate)){
+        if(a.at==b.at && a.gate==b.gate && a.history.sequence==b.history.sequence)return true;
+        return (a.gate==Gate::Normal || bridged(a.gate)) && (b.gate==Gate::Normal || bridged(b.gate)) &&
+            a.safe && b.safe && a.hasController && b.hasController && a.overrides==1 && b.overrides==1 &&
+            a.mask==b.mask && dry_evidence(a.mask) && b.at>a.at && b.at-a.at<=300 &&
+            a.history.sequence && b.history.sequence==a.history.sequence+1 &&
+            a.history.lastPause==b.history.lastPause;
+    }
+    if(a.gate==b.gate)return true;
+    if(!((a.gate==Gate::Normal && b.gate==Gate::ProviderField) ||
+         (b.gate==Gate::Normal && a.gate==Gate::ProviderField)))return false;
+    return a.safe && b.safe && a.hasController && b.hasController && !a.overrides && !b.overrides &&
+        a.mask==b.mask && classify(a.mask)!=Weather::Unknown && b.at>a.at && b.at-a.at<=750 &&
+        a.history.sequence && b.history.sequence==a.history.sequence+1 &&
+        a.history.lastPause==b.history.lastPause && a.history.fieldBreak==b.history.fieldBreak &&
+        a.history.overrideBreak==b.history.overrideBreak;
+}
 inline bool usable_sky(const WeatherSample& w) noexcept {
     return w.safe && w.hasController && !w.overrides && valid_factor(w.cover) &&
            (w.mask==16 || w.mask==32 || w.mask==48);
@@ -100,11 +122,15 @@ inline bool recent_weather(uint64_t stamp,uint64_t now){
 }
 inline bool fresh(const WeatherSample& w,uint64_t now){return recent_weather(w.at,now);}
 inline bool world_paused(const WeatherSample& w,uint64_t now){
+    // A stopped FRAME clock after a confirmed load is still a load.
+    if(w.gate==Gate::Loading && w.at && (!w.safe || w.history.pauseAt))return true;
     return fresh(w,now) && (!w.safe || recent_weather(w.history.pauseAt,now));
 }
 struct Response {float target;bool bypass;};
 inline bool yielding(const WindSettings& s, WeatherSample w,uint64_t now){
-    const bool policy=s.curve.cooperate==1 || (s.curve.cooperate==2 && s.mode==Mode::Adaptive);
+    const bool trusted=w.smartScaling && w.overrides==1 && dry_evidence(w.mask) &&
+        w.at && now>=w.at && now-w.at<=300 && (w.gate==Gate::Normal || bridged(w.gate));
+    const bool policy=s.curve.cooperate==1 || (s.curve.cooperate==2 && s.mode==Mode::Adaptive && !trusted);
     return policy && fresh(w,now) && w.safe && w.hasController && w.overrides>0 && s.mode!=Mode::Vanilla;
 }
 inline Response response(const WindSettings& s,bool operational,WeatherSample w,uint64_t now){
@@ -413,8 +439,14 @@ struct Front {
         const auto next=classify(sample.mask), previous=current;
         // Worker ticks can keep arriving while the reader is silent.
         const auto& h=sample.history;
-        const bool interrupted=h.fieldBreak!=seen.fieldBreak ||
-                               (s.curve.cooperate && h.overrideBreak!=seen.overrideBreak);
+        // A raw omission is recorded by the mailbox before policy is known.
+        // Ignore only this exact, freshly corroborated observation. A skipped
+        // publication or a changed pause sequence must still break continuity.
+        const bool covered=bridged(sample.gate) && h.fieldBreak==h.sequence && seen.sequence &&
+            h.sequence==seen.sequence+1 && h.lastPause==seen.lastPause &&
+            sample.at>lastSample && sample.at-lastSample<=300 && (!s.curve.cooperate || sample.smartScaling);
+        const bool interrupted=(!covered && h.fieldBreak!=seen.fieldBreak) ||
+                               (s.curve.cooperate && !sample.smartScaling && h.overrideBreak!=seen.overrideBreak);
         const bool discontinuity=interrupted || sample.at<lastSample || sample.at-lastSample>1500;
         // A slow worker may see rain, then rain again, missing a dry
         // interruption in between. Never count this as a continuous hold.
@@ -529,7 +561,8 @@ struct Front {
         if(sky.gustLift>0 || crossing!=Crossing::None)return result;
         return sunny_breeze(s,sample,current,result,now);
     }
-    float apply(float factor,Response command,double seconds,double ramp=.5,uint64_t returned=0) const {
+    float apply(float factor,Response command,double seconds,double ramp=.5,uint64_t returned=0,
+                bool recovering=false) const {
         // Ramp the exponential's speed from zero to normal over the selected interval
         // after a handoff. Integrate smoothstep so splitting a tick is harmless.
         // Do not backdate the new command into a load or pause. A storm can
@@ -547,6 +580,9 @@ struct Front {
                 seconds=elapsed(age)-elapsed(age-seconds);
             }
         }
+        // Keep the normal start ramp. Only shorten the long tail after a
+        // real field outage, never a storm, travel, edit or selected slow pace.
+        if(recovering && !pace && seconds>0 && seconds<=.25 && factor>command.target)seconds*=2;
         return advance(factor,command,seconds,pace);
     }
 };

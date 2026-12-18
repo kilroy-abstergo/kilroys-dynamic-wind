@@ -31,7 +31,7 @@ struct GustGuard {
         const auto& h=w.history;
         const auto& old=prior.history;
         const bool reset=strength!=setting || calm!=s.calm || w.at<prior.at || w.at-prior.at>750 ||
-            w.gate!=prior.gate || h.lastPause!=old.lastPause || h.fieldBreak!=old.fieldBreak ||
+            !same_weather_stream(prior,w) || h.lastPause!=old.lastPause || h.fieldBreak!=old.fieldBreak ||
             h.overrideBreak!=old.overrideBreak || h.classChange!=old.classChange ||
             (h.sequence>old.sequence && h.sequence-old.sequence>1);
         strength=setting;calm=s.calm;
@@ -124,7 +124,7 @@ struct WindDrive {
     double ramp=.5;
     Mode returnMode=Mode::Vanilla;
     float apply(const Front& front,float current,Response cmd,double seconds,
-                bool worldStop=false,bool missedStop=false) noexcept {
+             bool worldStop=false,bool missedStop=false,bool recovering=false) noexcept {
         // Keep the target and wind model intact. Shape only the initial rate
         // after a genuine pause or a confirmed storm exit. The ramp width is
         // fixed at entry so later changes in cover cannot restart the clock.
@@ -155,7 +155,7 @@ struct WindDrive {
         const bool interrupted=!hadControl || worldStop || missedStop || resumed || leavingStorm;
         previousTarget=cmd.target;
         hadControl=!cmd.bypass && seconds<=2.0;
-        const float normal=front.apply(current,cmd,seconds,ramp,returned);
+        const float normal=front.apply(current,cmd,seconds,ramp,returned,recovering);
         return edit.follow(current,normal,front,cmd,tick,interrupted);
     }
 };

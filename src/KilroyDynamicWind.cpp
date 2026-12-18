@@ -22,6 +22,8 @@ static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates bef
 #include "adaptive_rise.hpp"
 #include "wind_input.hpp"
 #include "switch_4014.hpp"
+#include "adaptive_watch.hpp"
+#include "smart_adaptive.hpp"
 
 namespace ids=cdal::ids;
 namespace {
@@ -41,6 +43,9 @@ struct State {
     Gate lastGate=Gate::Normal;
     ReaderFiles files;
     ReaderState reader=ReaderState::Unverified;
+    AdaptiveHistory adaptiveHistory;
+    AdaptiveWatch watch;
+    SmartAdaptive smart;
     uint64_t nextFileCheck=0;
     WeatherLogGate weatherLog;
     WeatherTrace weatherTrace;
@@ -59,6 +64,7 @@ struct State {
     DiskTask<ReaderCheck> fileCheck;
     uint64_t edit=0,saveWaitAt=0;
     bool reloadAfterSave=false,recoverySession=false;
+    bool policyOnly=false;
     ProfileNotice notice=ProfileNotice::None;
     bool panel=false,dirty=false,degraded=false,providerSeen=false,keysLoaded=false,reportPending=true;
     bool controllerHints=false;
@@ -114,6 +120,7 @@ void native_filter() noexcept {
 void publish_factor(){if(!g_state || !g_state->ready||!g_state->cfg.valid)native_filter();}
 void queue_save(uint64_t now){
     auto& s=*g_state;
+    s.policyOnly=false; // a real edit supersedes any passive upgrade
     // A real edit always takes precedence over passive shortcut repair.
     if(s.cfg.valid)s.readAt=0;
     // Edits during a failed write update the queued value, not the retry deadline.
@@ -143,7 +150,10 @@ bool finish_save(State& s,ProfileRequest& job,uint64_t now){
         if(!job.backupOK)event(Level::Warning,"CONFIG","KDW-W108","INI saved but recovery copy could not be updated");
         if(explicitSave)s.nextFileCheck=0;
         s.revision=std::move(job.disk);
-        s.cfg.legacy=false;s.saveAttempts=0;s.notice=ProfileNotice::None;
+        if(!job.policyOnly)s.cfg.legacy=false;
+        s.cfg.needsSmartDefault=false;s.policyOnly=false;
+        if(job.policyOnly)event(Level::Info,"CONFIG","KDW-I109","Smart default recorded for this profile");
+        s.saveAttempts=0;s.notice=ProfileNotice::None;
         s.dirty=!latest;
         if(!latest){
             // The older revision is now safe to build on. Do not wait out
@@ -216,6 +226,11 @@ bool finish_read(State& s,ProfileRequest& job,uint64_t now){
     s.keysLoaded=cfg.bindingsOK;
     s.cfg=cfg;s.diag.minimum=cfg.valid?cfg.level:Level::Info;
     s.dirty=false;s.reloadAfterSave=false;s.saveAttempts=0;s.panel=keepPrompt;s.providerSeen=keepAdaptive;
+    s.policyOnly=false;
+    if(cfg.valid && cfg.bindingsOK && cfg.needsSmartDefault && s.revision.exists && !job.recovered){
+        queue_save(now);
+        s.policyOnly=true;
+    }
     if(!cfg.valid)s.controllerHints=false;
     s.hud.bindings(hud_bindings(cfg.keys,cfg.pads,s.controllerHints),cfg.keysOn&&cfg.bindingsOK);
     if(!repeatedRead){
@@ -237,6 +252,7 @@ bool request_profile(State& s,ProfileOp op,uint64_t now){
     if(op==ProfileOp::Save && s.recoverySession)return false;
     if(op==ProfileOp::Save){
         job.settings=s.cfg;
+        job.policyOnly=s.policyOnly;
         job.disk=s.revision;
         s.saveDeadline=0;
     }
@@ -446,18 +462,55 @@ ReportPair capture_report(){
     add("switch_path",handoff::fault.load()?"BSX only after read fault":handoff::available.load()?
         "BSX with 4014 fallback":"BSX only. Waiting for control is required during loads.");
     add("bsx_field_recoveries",std::to_string(s.fieldRecoveries));
+    const auto& watch=s.watch;
+    add("source_evidence",evidence_name(watch.evidence.state));
+    add("raw_player_mask",std::to_string(watch.evidence.player));
+    add("raw_controller_mask",std::to_string(watch.evidence.controller));
+    add("short_bridge_polls",std::to_string(watch.shortPolls));
+    add("confirmed_override_polls",std::to_string(watch.confirmedPolls));
+    add("clear_backup_polls",std::to_string(watch.clearPolls));
+    add("declined_field_polls",std::to_string(watch.declined));
+    add("last_field_block",watch.lastBlock);
+    add("last_block_player_mask",std::to_string(watch.lastPlayer));
+    add("last_block_controller_mask",std::to_string(watch.lastController));
+    add("field_restorations",std::to_string(watch.returns));
+    add("last_outage_ms",std::to_string(watch.lastGapMs));
+    add("last_settled_ms",watch.settledAt?std::to_string(watch.settledMs):"unverified");
+    add("last_measured_ms",watch.measuredMs?std::to_string(watch.measuredMs):"unverified");
+    add("load_barriers",std::to_string(watch.journeys));
+    add("last_load_to_field_ms",std::to_string(watch.travelMs));
     add("switch_recoveries",std::to_string(s.switchCount));
     add("last_switch_guard",gate_name(s.lastGate));
     add("reader_status",advice.code);add("reader_hint",advice.help);
+    add("adaptive_reason",adaptive_reason(s.display,s.reader,s.monitor.previousBypass));
+    add("adaptive_status",bridged(s.observation.gate) && s.reader==ReaderState::Live &&
+        s.display.operational && !s.monitor.previousBypass?
+        "Adaptive active. Using a corroborated controller field.":menu_status(s.display,s.reader));
+    add("native_bypass",s.monitor.previousBypass?"yes":"no");
+    add("adaptive_weather_gaps",std::to_string(s.adaptiveHistory.gaps));
+    add("adaptive_weather_returns",std::to_string(s.adaptiveHistory.returns));
+    add("adaptive_last_gap",s.adaptiveHistory.gaps?reader_advice(s.adaptiveHistory.lastGap).code:"none");
     add("reader_file",presence_name(s.files.reader));add("reader_loaded",s.files.readerLoaded?"yes":"no");
     add("bsx_file",presence_name(s.files.host));add("bsx_loaded",s.files.hostLoaded?"yes":"no");
     add("bsx_lua_file",presence_name(s.files.lua));add("bsx_lua_loaded",s.files.luaLoaded?"yes":"no");
     add("weather_override_count",s.display.field.status==FieldStatus::Live && s.observation.hasController?std::to_string(s.observation.overrides):"unavailable");
     add("pace",c.wind.curve.pace==2?"cinematic":c.wind.curve.pace==1?"steady":"classic");
     add("override_policy",c.wind.curve.cooperate==2?"smart adaptive":c.wind.curve.cooperate?"yield":"keep scaling");
+    add("smart_default_update",s.policyOnly?"pending":c.needsSmartDefault?"memory_only":"current");
     add("override_checking",s.monitor.controller.state==OverrideState::Checking?"yes":"no");
+    add("override_owner","not_exposed_by_bsx");
+    add("override_single_polls",std::to_string(s.smart.singlePolls));
+    add("override_single_ms",std::to_string(s.smart.oneMs));
+    add("override_longest_single_ms",std::to_string(s.smart.maxOneMs));
+    add("smart_override_state",s.smart.reason);
+    add("smart_override_last_stop",s.smart.lastStop);
+    add("smart_override_resumes",std::to_string(s.smart.resumes));
+    add("smart_override_withdrawals",std::to_string(s.smart.withdrawals));
+    add("smart_override_scaled_polls",std::to_string(s.smart.scaledPolls));
     add("wind_calls_stalled",s.monitor.calls.stalled?"yes":"no");
     add("hud_recoveries",std::to_string(s.monitor.recoveries));
+    add("automatic_fault_cards",std::to_string(s.monitor.cards));
+    add("startup_fault",s.monitor.bootFault?"yes":"no");
     const auto& meter=s.monitor.meter;
     add("wind_sample_status",signal_name(meter.state));
     add("adaptive_input_softened_samples",std::to_string(s.rise.limited));
@@ -596,8 +649,19 @@ void service_reader_files(State& s,const WeatherMessage& w,const FieldState& fie
         refresh_modules(s.files);
     }
 }
-void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNotify=true,bool focused=true){
+void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canNotify=true,bool focused=true){
     auto& s=*g_state; auto& c=s.cfg;
+    const bool safeWeather=s.ready && c.valid && !s.degraded && s.menuEnabled &&
+        !s.monitor.calls.stalled && !s.invalid && !s.monitor.meter.mismatch;
+    const bool wasSmart=s.smart.active;
+    const bool approved=s.smart.inspect(raw,c.wind,now,safeWeather);
+    const auto w=select_weather(raw,c.wind,now,safeWeather,approved);
+    if(wasSmart!=approved){
+        s.reportPending=true;
+        event(Level::Info,"WEATHER","KDW-I409",std::string(approved?"Smart resumed ":"Smart stopped ")+
+            s.smart.reason+" count="+std::to_string(raw.overrides)+" mask="+std::to_string(raw.mask)+
+            " controller="+std::to_string(raw.evidence.controller)+" single_ms="+std::to_string(s.smart.oneMs));
+    }
     const auto field=observed_field(w,now);
     service_reader_files(s,w,field,now);
     const auto reader=w.conflict && fresh(w,now)?ReaderState::Conflict:reader_state(field,w.unavailable,s.files,s.ready && std::strcmp(s.bsxChecked,"no")==0);
@@ -628,13 +692,23 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     const float previousFactor=g_kilroy_factor.load();
     const bool missedPause=w.history.lastPause!=s.observation.history.lastPause;
     const bool edited=s.drive.edit.requested;
-    const float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause);
+    auto& watch=s.watch;
+    const auto oldReturns=watch.returns,oldLoad=watch.loading;
+    watch.sample(w,c.wind,now);
+    const bool fast=watch.recover(now,w,c.wind,operational,missedPause || edited || checking ||
+        dt>1.5 || c.wind.mode!=s.display.mode,command,previousFactor);
+    const float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause,fast);
+    if(watch.loading!=oldLoad || oldReturns!=watch.returns){
+        s.reportPending=true;
+        if(watch.loading!=oldLoad)event(Level::Info,"TRAVEL","KDW-I407",watch.loading?
+            "loading, native wind and quiet HUD":"playable field after "+std::to_string(watch.travelMs)+" ms");
+    }
     const auto hits=g_kilroy_hits.load(std::memory_order_relaxed);
     const bool advanced=hits!=s.riseHits;
     s.riseHits=hits;
     const auto pair=advanced?unpack_pair(g_kilroy_sample.load(std::memory_order_relaxed)):std::array<float,2>{};
     const bool continuous=live && !command.bypass && !missedPause && now>=s.lastTick && dt<=.2 &&
-        w.gate==s.observation.gate && w.history.fieldBreak==s.observation.history.fieldBreak &&
+        same_weather_stream(s.observation,w) && w.history.fieldBreak==s.observation.history.fieldBreak &&
         !monitor.meter.mismatch && c.wind.mode==Mode::Adaptive;
     const bool dry=w.mask!=0 && !(w.mask & ~(32u|16u|8u));
     const bool dryFront=s.front.current==Weather::Sunny || s.front.current==Weather::Cloudy ||
@@ -663,6 +737,8 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     view.notice=s.notice;
     view.yielding=operational && (checking || yielding(c.wind,w,now));
     view.checkingOverride=operational && checking;
+    view.smartProbing=operational && s.smart.probing;
+    view.smartScaling=operational && w.smartScaling;
     view.transition=s.front.pending!=s.front.current;
     auto& trace=s.editWindow;
     if(!continuous)trace={};
@@ -680,7 +756,17 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
         }
     }
     if(view.mode==Mode::Adaptive || view.automatic)view.weather_hint=reader_advice(reader).brief;
+    if(bridged(w.gate) && !command.bypass)view.weather_hint=L"Confirmed backup weather";
     describe_sky(view,c.wind,s.front,w);
+    view.full=full_target(view,c.wind,s.front,command);
+    s.adaptiveHistory.observe(view,reader,command.bypass);
+    const auto oldMeasured=watch.measuredMs;
+    watch.measure(now,view,command,applied,monitor.meter);
+    if(watch.measuredMs!=oldMeasured){
+        s.reportPending=true;
+        event(Level::Info,"WEATHER","KDW-I408","verified field return, outage_ms="+std::to_string(watch.lastGapMs)+
+            " settled_ms="+std::to_string(watch.settledMs)+" measured_ms="+std::to_string(watch.measuredMs));
+    }
     s.weatherTrace.observe(s.diag.minimum==Level::Trace,now,w,c.wind,s.front,command,applied,checking);
     const bool gap=!operational || world_paused(w,now) || (view.mode==Mode::Adaptive && reader!=ReaderState::Live);
     const bool silentBefore=monitor.silent.failed;
@@ -691,6 +777,9 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
         if(monitor.silent.failed)event(Level::Warning,"HEALTH","KDW-W209","active wind calls for 12 s without reader frames, awaiting proof of play");
     }
     auto alert=alert_for(monitor,view,reader,w.gate,now,s.reportRetryAt!=0,s.backupFailed,w.at);
+    monitor.everPlayed|=monitor.played;
+    const auto boot=boot_diagnosis(monitor,view,reader,w,alert,now);
+    if(boot)alert=boot;
     const bool inPlay=can_warn(monitor,w,now,missedPause);
     const bool track=inPlay && focused && s.menuEnabled && !missedPause && w.safe && !world_paused(w,now);
     if(monitor.repeats.observe(now,track,view.mode,fault_bits(view,reader,monitor,s.invalid!=0,s.backupFailed,s.reportRetryAt!=0))){
@@ -710,7 +799,17 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     const bool repaired=monitor.recovery.verify(now,monitor.meter,!alert && !gap && !command.bypass &&
         !view.yielding && !view.transition && !monitor.reader.unstable &&
         (view.mode!=Mode::Adaptive || (reader==ReaderState::Live && monitor.reader.clean>=3)));
-    monitor.update(alert,now,inPlay && canNotify && s.menuEnabled,s.panel);
+    const bool bootVisible=bool(boot) && !monitor.everPlayed;
+    const bool visible=(inPlay || bootVisible) && canNotify && s.menuEnabled && focused;
+    const auto oldCards=monitor.cards;
+    monitor.present(alert,now,visible,s.panel,bootVisible,fault_family(view,monitor,bootVisible),
+        track && !gap && !view.yielding && !command.bypass && !monitor.recovery.pending &&
+        monitor.meter.state==Signal::Match && !monitor.reader.unstable);
+    if(oldCards!=monitor.cards){
+        s.reportPending=true;
+        event(Level::Info,"HUD","KDW-I305",std::string(bootVisible?"startup fault":"confirmed fault")+
+            " reader="+reader_advice(reader).code+" issue="+issue_name(view.issue));
+    }
     if(repaired){
         ++monitor.recoveries; // Recovery stays in history and the report.
         s.reportPending=true;
@@ -726,14 +825,21 @@ void tick_engine(uint64_t now,const WeatherMessage& w,WindMenu& menu,bool canNot
     if(w.history.conflicts!=s.observation.history.conflicts)s.reportPending=true;
     if(w.gate!=s.observation.gate){
         if(w.gate==Gate::Recovered)++s.switchCount;
-        if(w.gate==Gate::ProviderField)++s.fieldRecoveries;
+        if(w.gate==Gate::ProviderField || bridged(w.gate))++s.fieldRecoveries;
         if(w.gate!=Gate::Normal && w.gate!=Gate::Service)s.lastGate=w.gate;
-        s.reportPending=true;
+        // Avoid scheduling disk writes every poll during alternating healthy
+        // sources. Surface the first recovery and retain cumulative counts.
+        if(!same_weather_stream(s.observation,w) ||
+           (w.gate==Gate::ProviderField && s.fieldRecoveries==1) ||
+           (w.gate==Gate::Bridge && watch.shortPolls==1) ||
+           (w.gate==Gate::Corroborated && watch.confirmedPolls==1))s.reportPending=true;
     }
     s.observation=w;
     const bool urgent=!s.lastTick || view.issue!=s.display.issue;
     const bool statusChange=urgent || view.notice!=s.display.notice || reader!=s.reader || view.mode!=s.display.mode ||
-        previousControl!=monitor.controller.state || view.automatic!=s.display.automatic || view.yielding!=s.display.yielding || view.skyState!=s.display.skyState;
+        previousControl!=monitor.controller.state || view.automatic!=s.display.automatic || view.yielding!=s.display.yielding ||
+        view.smartProbing!=s.display.smartProbing || view.smartScaling!=s.display.smartScaling ||
+        view.full!=s.display.full || view.skyState!=s.display.skyState;
     const bool changed=statusChange || !(field==s.display.field) || view.transition!=s.display.transition ||
         (view.actual==view.target && s.display.actual!=view.actual);
     if(statusChange)menu.set_status(menu_status(view,reader).c_str());
@@ -833,7 +939,7 @@ DWORD WINAPI start(LPVOID){
             const bool inputReady=input.ready(w,GetTickCount64());
             bool allowed=inputReady && game && s.menuEnabled && !menuOpen && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded);
             GUITHREADINFO gui{sizeof(gui)};
-            if(game && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
+            if(game && inputReady && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
                 if(gui.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE))allowed=false;
                 if(gui.hwndFocus){wchar_t cls[64]{};GetClassNameW(gui.hwndFocus,cls,64);
                     if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))allowed=false;}
@@ -871,7 +977,7 @@ DWORD WINAPI start(LPVOID){
             // Explicit profile actions get first use of the channel on a retry tick.
             if(s.readAt && now>=s.readAt && !s.profile.busy() && (!s.cfg.valid || !menuOpen))load_config(now);
             if(now>=healthAt){
-                sample_health(now);monitor_calls(s,w,now,game && !menuOpen && inputReady);
+            sample_health(now);monitor_calls(s,select_weather(w,s.cfg.wind,now,true,s.smart.active),now,game && !menuOpen && inputReady);
                 healthAt=now+500;
             }
             service_save(now,keys[Less].was||keys[More].was);
@@ -885,13 +991,13 @@ DWORD WINAPI start(LPVOID){
             const auto engineNow=GetTickCount64();
             tick_engine(engineNow,latest,menu,game && !menuOpen && s.hudOK &&
                         hud_enabled(s.menuEnabled,s.cfg.hud,view.options),game && !menuOpen);
-            menu.refresh(now);
+            if(latest.gate!=Gate::Loading)menu.refresh(now);
             const bool displayHud=s.hudOK && hud_enabled(s.menuEnabled,s.cfg.hud,view.options) &&
                 !suppress_overlay(latest,engineNow,s.monitor);
             if(adjusting)s.monitor.adjust();
             const auto alert=s.monitor.banner(engineNow,view.panel);
             const auto demand=hudDemand.choose(engineNow,game && displayHud,view.panel,alert,
-                s.cfg.welcome,s.monitor.played,menuOpen,adjusting,
+                s.cfg.welcome && !s.monitor.bootFault,s.monitor.played,menuOpen,adjusting,
                 allowed && s.cfg.valid && s.ready && s.hud.slider_active());
             if(demand==HudRequest::Hidden){
                 if(previousHud!=HudRequest::Hidden)s.hud.dismiss();
@@ -963,4 +1069,17 @@ extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned mask
 }
 extern "C" __declspec(dllexport) int __cdecl KilroyReadWindV1(KilroyWindV1* out,uint32_t bytes) noexcept {
     return feed.read(out,bytes,GetTickCount64());
+}
+// The reader and core may be upgraded separately. V1-V4 remain unchanged.
+extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned mask,unsigned state,
+        unsigned controller,unsigned overrides,float cover,ULONGLONG captured,kilroy::Gate gate,
+        unsigned player,unsigned ctl,kilroy::Proof proof) noexcept {
+    try{
+        auto msg=kilroy::sky_message(GetTickCount64(),mask,state,controller,overrides,cover,captured);
+        msg.gate=msg.unavailable?((state==2 && (gate==kilroy::Gate::ReadyGap || gate==kilroy::Gate::Loading))?
+            gate:kilroy::Gate::Service):gate;
+        if(msg.captured && state==1)msg.evidence={player,ctl,proof};
+        mailbox().put(msg);
+    }catch(...){}
+    return kilroy::handoff::available.load(std::memory_order_acquire)?0u:1u;
 }

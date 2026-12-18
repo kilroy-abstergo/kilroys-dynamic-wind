@@ -45,7 +45,8 @@ inline bool can_warn(Monitor& m,const WeatherMessage& w,uint64_t now,bool missed
     }
     if(serviceReady && !m.entered)m.entered=now;
     if(!m.entered && fresh(w,now) && !w.unavailable && !w.conflict &&
-       (w.gate==Gate::Normal || w.gate==Gate::ProviderField || w.gate==Gate::Recovered || w.gate==Gate::NoField))m.entered=now;
+       (w.gate==Gate::Normal || w.gate==Gate::ProviderField || bridged(w.gate) ||
+        w.gate==Gate::Recovered || w.gate==Gate::NoField))m.entered=now;
     return m.entered && now-m.entered>=Monitor::entryMs;
 }
 inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gate gate,
@@ -128,6 +129,45 @@ inline HudAlert alert_for(Monitor& m,const WindDisplay& v,ReaderState reader,Gat
     if(reportFailed)return {Severity::Warning,L"Wind report unavailable",L"Could not save the diagnostic report.",
         L"Check folder access. Retrying in 10 s."};
     return {};
+}
+// Replace the introductory card only for a diagnosed setup fault. Lack of
+// world data is normal while waiting at the title screen or loading a save.
+inline HudAlert boot_diagnosis(const Monitor& m,const WindDisplay& v,ReaderState r,
+                                const WeatherMessage& w,HudAlert alert,uint64_t now) noexcept {
+    if(m.everPlayed || m.played || w.at || !w.safe || w.history.pauseAt || w.gate==Gate::Loading ||
+       w.gate==Gate::Closed || v.issue==WindIssue::Disabled)return {};
+    if(v.issue!=WindIssue::None && v.issue!=WindIssue::Stalled && v.issue!=WindIssue::Health)
+        return alert;
+    if(v.mode!=Mode::Adaptive && !v.automatic)return {};
+    if(v.automatic && v.mode==Mode::Manual && r==ReaderState::Missing)return {};
+    switch(r){
+    case ReaderState::Missing:case ReaderState::Misplaced:case ReaderState::HostMissing:
+    case ReaderState::LuaMissing:case ReaderState::LuaMisplaced:case ReaderState::Duplicate:
+    case ReaderState::SafeMode:case ReaderState::Configured:case ReaderState::WorldOff:
+    case ReaderState::SnapshotsOff:
+        return {Severity::Error,r==ReaderState::SafeMode || r==ReaderState::Configured?
+            L"BSX Safe Mode":L"Weather reader unavailable",reader_advice(r).brief,
+            v.automatic?L"Auto is using Manual. Check the wind report.":L"Use Manual or check the wind report."};
+    case ReaderState::NotLoaded:case ReaderState::HostInactive:case ReaderState::BuildPending:
+        // Module startup and patch checks can legitimately be late.
+        if(m.reader.unstable && m.reader.last && m.reader.debt>=5000)
+            return {Severity::Warning,L"Weather reader not ready",reader_advice(r).brief,L"Check the BSX log if this persists."};
+        break;
+    case ReaderState::NoFrames:
+        if(m.silent.failed && m.silent.since && now>=m.silent.since && now-m.silent.since>=60000)
+            return {Severity::Warning,L"No weather frames",L"Wind is active. No reader frames for 60 s.",L"Check the reader and BSX log."};
+        break;
+    default:break;
+    }
+    return {};
+}
+inline Monitor::Family fault_family(const WindDisplay& v,const Monitor& m,bool boot) noexcept {
+    if(boot)return Monitor::Setup;
+    if(v.issue==WindIssue::Settings || v.notice!=ProfileNotice::None)return Monitor::Storage;
+    if(v.issue!=WindIssue::None || m.meter.mismatch || m.repeats.active==RepeatWatch::Invalid ||
+       m.repeats.active==RepeatWatch::Mismatch)return Monitor::Wind;
+    return m.reader.unstable || m.repeats.active==RepeatWatch::Reader || m.switchSince?
+        Monitor::Weather:Monitor::Storage;
 }
 inline uint32_t fault_bits(const WindDisplay& v,ReaderState state,const Monitor& m,
                            bool invalid,bool backup,bool report) noexcept {

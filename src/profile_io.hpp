@@ -57,10 +57,14 @@ struct ProfileRequest {
     SettingsRevision disk;
     SaveIssue issue=SaveIssue::Io;
     bool allowRecovery=false,offer=false,recovered=false,backupOK=true;
+    bool policyOnly=false;
     void execute() noexcept {
         try {
             if(op==ProfileOp::Save){
-                if(persist_settings(path,settings,&disk,&issue))
+                if(policyOnly){
+                    issue=persist_smart_default(path,disk);
+                    if(issue==SaveIssue::None && !settings.legacy)backupOK=recovery::checkpoint(path,disk);
+                }else if(persist_settings(path,settings,&disk,&issue))
                     backupOK=recovery::checkpoint(path,disk);
             }else{
                 settings=read_settings(path,&disk,&issue);

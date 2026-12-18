@@ -47,7 +47,7 @@ class WindMenu {
         "Fog and mist. Zero keeps the calm strength. 100% uses native wind.",
         "Rain without a storm. At 50%, add half the remaining wind.",
         "Snow includes blizzards. Leave at 100% to preserve their natural intensity.",
-        "Smart pauses Adaptive during weather overrides and checks for a stable return. Use native wind pauses all modes. Keep scaling ignores override cloud data.",
+        "Smart resumes Adaptive after one override and matching dry field readings stay steady for 3 seconds. Use native wind pauses all modes. Keep scaling uses field flags during overrides.",
         "Adaptive only. Follow cloud cover blends dry wind from Calm to Cloud lift. Needs Reader 034 or later. Falls back to weather flags during overrides or missing readings.",
         "Requires Follow cloud cover. Rising cover briefly lifts dry wind by up to this share of the gap to Cloud lift. Zero disables it.",
         "Requires Follow cloud cover and 10 s of dry readings. Confirmed rain adds one 8 s gust up to this share of the gap to full wind. Zero disables it.",

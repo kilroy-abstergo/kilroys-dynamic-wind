@@ -21,7 +21,8 @@ struct ControllerWatch {
         const bool known=fresh(w,now) && !world_paused(w,now) && w.hasController;
         count=known?w.overrides:0;
         if(count){
-            if(smart)positive=w.at;
+            // Already applying dry field scaling. No native pulse on release to zero.
+            if(smart)positive=w.smartScaling?0:w.at;
             reset_count();
             state=s.mode==Mode::Vanilla?OverrideState::Vanilla:yielding(s,w,now)?OverrideState::Yield:OverrideState::Scaling;
             return false;
@@ -214,7 +215,14 @@ struct Monitor {
     uint64_t until=0,switchSince=0,entered=0,since=0,polled=0;
     unsigned recoveries=0;
     bool announced=false;
-    void update(HudAlert next,uint64_t now,bool visible,bool panel=false) noexcept {
+    // The active F10 diagnosis is independent of automatic notices.
+    bool everPlayed=false,bootFault=false;
+    unsigned cards=0;
+    enum Family { Setup,Wind,Weather,Storage,Families };
+    std::array<uint64_t,Families> lastNotice{};
+    uint64_t cleanSince=0;
+    std::array<bool,Families> latched{};
+    void update(HudAlert next,uint64_t now,bool visible,bool panel=false,bool boot=false) noexcept {
         const bool same=next==current;
         const bool gap=polled && (now<polled || now-polled>1500);
         polled=now;
@@ -230,8 +238,27 @@ struct Monitor {
         if(!is_problem(next) || announced)return;
         if(!since)since=now;
         // A later problem cannot take away another card's reading time.
-        if(now-since<confirmMs || card)return;
+        if(now-since<(boot?600u:confirmMs) || card)return;
         card=next;until=now+readMs;announced=true;
+    }
+    void present(HudAlert next,uint64_t now,bool visible,bool panel,bool startup,Family family,bool healthy) noexcept {
+        bootFault=startup;
+        if(!healthy || is_problem(next) || !visible || now<cleanSince ||
+           (polled && (now<polled || now-polled>1500)))cleanSince=0;
+        else if(!cleanSince)cleanSince=now;
+        else if(now-cleanSince>=8000)latched.fill(false);
+        const bool recent=lastNotice[family] && now>=lastNotice[family] && now-lastNotice[family]<30000;
+        if(is_problem(next) && (latched[family] || recent) && !panel){
+            // Let an existing card finish. Do not restart it on a different
+            // wording of the same problem or when returning from a menu.
+            announced=true;current=next;
+        }
+        const auto oldUntil=until;
+        update(next,now,visible,panel,startup);
+        if(card && until!=oldUntil){
+            ++cards;lastNotice[family]=now;latched[family]=true;
+        }
+        if(panel && visible && is_problem(next))latched[family]=true;
     }
     void adjust() noexcept {
         // A deliberate adjustment may replace a past notice, never a live error.
