@@ -1,22 +1,25 @@
-# Kilroy's Dynamic Wind 1.8.49 | Build 055
+# Kilroy's Dynamic Wind 1.8.61 | Build 067
 
-## Smart Adaptive and wind recovery
+## Smoother Smart Adaptive
 
-- Smart can bring Adaptive back from 100% wind when a single override persists in dry weather. It waits for at least three seconds of matching readings. It never clears the override.
-- Smart is on by default for new and existing profiles. The switch happens once. Save a different Weather overrides choice in F5 and it stays selected.
-- Adaptive can bridge brief gaps in player weather using recent matching controller readings. Classic recovers faster after a reader interruption.
-- F10 explains when wind is at full strength or Smart is checking an override. Confirmed faults can replace Initializing. Loading, menus and repeated warnings are handled more quietly.
-- On game build 1.0.0.4090 the reader pauses briefly after a travel request. A fast travel hang remains under investigation.
-- Added checks for CDAL 0.10.0 with BSX and BSX.Lua 0.8.0 and for mismatched components. The previous 0.9.2 and 0.7.2 combination was also tested offline.
+With one steady dry override, Smart can ease back to the game's wind when a confirmed reading arrives late. After eight consistent readings, a matching update between 525 and 750 ms can recover quickly. Missing player data still has a shorter 300 ms limit. A scene change or loading screen requires a fresh check.
 
-## Upgrading from Build 048
+## After a cutscene or fast travel
+
+If the wind stays at 100% after a mission, release your keys and tap **F10**. While the reader is waiting for play, the panel shows what it needs. Tap again to close it. The panel closes automatically when play resumes. If you changed the panel shortcut, use that keyboard binding. The HUD and shortcuts must be enabled.
+
+On the BSX-only path, a missed movie callback or an unchanged travel request can now recover after four fresh, matching player and weather readings. On supported BSX setups missing the after-request event, the reader can also recheck an interrupted request against the same player after a longer wait. A real load, active scene, death or missing player confirmation still leaves the game in control of the wind. Held shortcuts cannot change your settings when you return.
+
+The report keeps the length and last recorded reason for a pause of at least 15 seconds. Full-strength wind during a real pause is intentional. The separate fast travel freeze still needs an in-game reproduction.
+
+## Upgrading from Build 055 or earlier
 
 Close the game. Back up your current Kilroy files, including the INI and its .lastgood copy. Update the core and reader together if you use Adaptive.
 
 - **Manual or Vortex** — Choose Atmosphere. It includes the optional reader.
 - **Definitive Mod Manager** — Import DMM Core and enable it under ASI Mods. For Adaptive, also unpack DMM Reader manually into the game root.
 
-Keep your INI. On the first load, Smart (Adaptive only) becomes the default for new and existing profiles, including those set to Keep scaling or Use native wind. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
+Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
 **Adaptive requirements.** Use CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Keep WorldReady and SnapshotProvider enabled and check that CDAL has the database for your game. The frameworks are separate downloads.
 

@@ -1,10 +1,20 @@
-# Troubleshooting · Build 055
+# Troubleshooting · Build 067
+
+## BSX warning on 1.0.0.4090
+
+BSX may report that event 20 (LOAD_REQUEST_AFTER) is unavailable. This warning alone does not mean the reader failed. The fallback requires a recently verified player, an eligible interrupted request and four fresh matching readings. Leave BSX permissions alone. A real save or title still needs world readiness.
+
+## If the wind stays at 100%
+
+Tap F10 once and look at the reason. During a pause the panel is read-only. **World paused** means the game has control of the wind. Once the player is available, Smart still needs its own weather checks. A storm or a weather override can also legitimately give you full wind.
+
+If you can move but the reader is still waiting, keep a copy of `bin64/KilroyDynamicWind.log` and `bin64/KilroyDynamicWind-report.json` before restarting. Include the time and whether a mission switched characters, played a cutscene or used fast travel. The report shows `travel_detail` and the last long pause in `travel_last_long_reason` and `travel_last_long_pause_ms`. A later short load preserves those two fields. A real save or return to the title screen still requires a new world-ready event.
 
 ## Smart and 100% wind
 
 When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed.
 
-Keep your INI. On the first load, Smart (Adaptive only) becomes the default for new and existing profiles, including those set to Keep scaling or Use native wind. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
+Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
 If a setting keeps reverting, check that your INI is writable and that your manager is not restoring an old copy. Restoring an old profile without the migration marker repeats the switch. For a manual INI edit with the game closed, keep SmartDefaultApplied=1 in [Response]. Use Yield=0 and SmartYield=0 for Keep scaling, Yield=1 and SmartYield=0 for Use native wind, or Yield=0 and SmartYield=1 for Smart.
 
@@ -32,7 +42,7 @@ If Manual still shows **Wind inactive**, check the ASI loader, CDAL version, API
 
 ### Manual works but Adaptive has no weather
 
-Check that the reader and core both show Build 055. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
+Check that the reader and core both show Build 067. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
 
 If the reader never sends a frame, the mod may have no reliable way to confirm gameplay. In that case it keeps automatic warnings off the loading screen. Open F10 and check `reader_status`, `reader_frames_missing` and the BSX log. The mod can flag an unavailable provider separately when BSX confirms the world is ready.
 
