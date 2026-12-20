@@ -30,6 +30,16 @@ template<class Read> unsigned shortcut_modifiers(const Bindings& bindings,
         if(binding.key && physical[binding.key])return read();
     return 0;
 }
+// A deliberate panel press can inspect a paused world. Never pass that
+// press to the settings/slider code or replay a held key after travel.
+inline bool paused_panel_press(const Bindings& bindings,const HeldKeys& physical,
+                               const HeldKeys& held,unsigned mods,bool permit) noexcept {
+    const auto& b=bindings[Panel];
+    if(!permit || !b.key || held[b.key] || !chord_active(b,physical[b.key],mods,true,true))return false;
+    for(const auto& other:bindings)
+        if(other.key && other.key!=b.key && physical[other.key])return false;
+    return true;
+}
 using KeyLatches=std::array<KeyRepeat,ActionCount>;
 using Actions=std::array<bool,ActionCount>;
 // Consume the same accepted actions as the worker. A held keyboard chord

@@ -8,20 +8,76 @@ struct SmartAdaptive {
     uint64_t last=0,sequence=0,start=0,sinceOne=0,oneMs=0,maxOneMs=0;
     uint64_t singlePolls=0,scaledPolls=0,resumes=0,withdrawals=0;
     unsigned mask=0,direct=0,polls=0;
-    bool active=false,probing=false;
+    bool active=false,probing=false,priorDirect=false,priorPair=false;
+    uint64_t ageMs=0,gapMs=0,delayed=0;
+    uint64_t extended=0;
+    unsigned steady=0;
+    bool releasing=false;
+    uint64_t releaseCount=0,quickReturns=0;
+    float startFactor=-1.f;
+    // A latched origin avoids compounding the release every worker tick.
+    // Deliberately leave the reader and Smart approval off while fading.
+    bool releaseFactor(float previous,Response& cmd,float& applied,bool permitted){
+        if(!permitted || !releasing || ageMs<=sceneDryMs || ageMs>=releaseDryMs ||
+            !valid_factor(previous))return false;
+        if(startFactor<0.f)startFactor=previous;
+        const float x=float(ageMs-sceneDryMs)/float(releaseDryMs-sceneDryMs);
+        const float f=x*x*x*x;
+        applied=startFactor+(1.f-startFactor)*f;
+        cmd={applied,false};
+        return true;
+    }
     const char* reason="idle";
     const char* lastStop="none";
     void clear(const char* why) noexcept {
         if(active){++withdrawals;lastStop=why;}
+        releasing=false;steady=0;startFactor=-1.f;
         start=0;direct=polls=mask=0;active=probing=false;reason=why;
     }
     bool inspect(const WeatherMessage& w,const WindSettings& cfg,uint64_t now,bool ready) noexcept {
         const auto& e=w.evidence;
+        const bool directNow=w.mask && e.player==w.mask && e.controller==w.mask &&
+            dry_evidence(w.mask) && (e.state==Proof::Agreement || e.state==Proof::Training || e.state==Proof::Start);
+        ageMs=w.at && now>=w.at?now-w.at:0;
+        const auto budget=directNow?w.directLimit():300u;
         const bool eligible=w.at && w.captured && w.safe && !w.unavailable && !w.conflict &&
-            w.gate==Gate::Normal && !world_paused(w,now) && w.hasController && fresh(w,now) && now-w.at<=300;
+            w.gate==Gate::Normal && !world_paused(w,now) && w.hasController && fresh(w,now) && now>=w.at && ageMs<=budget;
         const bool next=w.at!=last || w.history.sequence!=sequence;
-        const bool adjacent=last && w.at>last && w.at-last>=200 && w.at-last<=300 &&
+        // The longer interval must be witnessed at BOTH ends. A fresh
+        // direct sample cannot extend an expired predecessor.
+        const bool samePair=priorPair && w.confirmedPair();
+        const bool unchanged=samePair && mask && (mask==e.controller || (mask^e.controller)==4u);
+        const bool established=(active || releasing) && steady>=8 && unchanged &&
+            ready && cfg.mode==Mode::Adaptive && cfg.curve.cooperate==2 && !world_paused(w,now);
+        // Never replay a vector, arm a trial or train Smart with a duplicate.
+        if(established && !next && now>=w.at && ageMs>sceneDryMs && ageMs<releaseDryMs){
+            if(!releasing){++releaseCount;++withdrawals;startFactor=-1.f;}
+            active=false;releasing=true;probing=false;
+            reason=lastStop="late_pair_release";return false;
+        }
+        const bool rejoin=established && next && eligible && ageMs<=250 && last &&
+            w.at>last && w.at-last>sceneDryMs && w.at-last<releaseDryMs &&
             sequence && w.history.sequence==sequence+1;
+        const auto interval=priorDirect?(samePair?sceneDryMs:std::min<uint64_t>(budget,directDryMs)):300u;
+        const bool adjacent=last && w.at>last && w.at-last>=200 && w.at-last<=interval &&
+            sequence && w.history.sequence==sequence+1;
+        if(next){
+            gapMs=last && w.at>last?w.at-last:0;
+            priorDirect=directNow;
+            priorPair=w.confirmedPair();
+            if(eligible && active && adjacent && w.confirmedPair() && gapMs>directDryMs)++extended;
+            if(eligible && active && adjacent && gapMs>300 && w.overrides==1 && e.state==Proof::Agreement)++delayed;
+        }
+        if(rejoin){
+            ++quickReturns;
+            if(!active)++resumes;
+            releasing=false;active=true;startFactor=-1.f;steady=0;
+            last=w.at;sequence=w.history.sequence;mask=e.controller;
+            ++singlePolls;++scaledPolls;
+            if(sinceOne && w.at>=sinceOne){oneMs=w.at-sinceOne;if(oneMs>maxOneMs)maxOneMs=oneMs;}
+            reason="fresh_pair_return";return true;
+        }
+        if(releasing)clear("late_pair_not_confirmed");
         if(!eligible || w.overrides!=1){sinceOne=oneMs=0;}
         else if(next){
             if(!adjacent || !sinceOne)sinceOne=w.at;
@@ -31,7 +87,12 @@ struct SmartAdaptive {
         }
         last=w.at;sequence=w.history.sequence;
         if(!ready || cfg.mode!=Mode::Adaptive || cfg.curve.cooperate!=2){clear("not_smart_or_inactive");return false;}
-        if(!eligible){clear("paused_stale_or_unverified");return false;}
+        if(!eligible){
+            clear(w.gate!=Gate::Normal || !w.safe?"world_paused_or_changing":
+                  w.conflict?"conflicting_readings":w.unavailable || !w.hasController || !w.captured?"reader_unverified":
+                  now<w.at?"clock_regressed":ageMs>budget?"reading_expired":"paused_stale_or_unverified");
+            return false;
+        }
         if(w.overrides!=1){clear(w.overrides?"multiple_overrides":"no_override");return false;}
         const bool matched=w.mask && w.mask==e.player && e.player==e.controller &&
             (e.state==Proof::Start || e.state==Proof::Training || e.state==Proof::Agreement);
@@ -43,7 +104,8 @@ struct SmartAdaptive {
         if(!next)return active;
         const bool sameField=mask==e.controller || (matched && (mask^e.controller)==4u);
         if(!adjacent || e.state==Proof::Start || !sameField ||
-           (e.state==Proof::Training && active))clear("sequence_changed");
+           (e.state==Proof::Training && active))clear(gapMs>interval?"poll_gap":
+               !sameField?"field_changed":!adjacent?"sequence_changed":"new_evidence");
         if(!start){
             if(!matched){clear("waiting_for_direct_field");return false;}
             start=w.at;
@@ -57,6 +119,8 @@ struct SmartAdaptive {
             active=true;++resumes;
         }
         probing=!active;
+        if(!w.confirmedPair() || !adjacent)steady=0;
+        else if(steady<8)++steady;
         if(active)++scaledPolls;
         reason=active?(covered?"scaling_covered_dry":"scaling_confirmed_dry"):"checking_dry_field";
         return active;

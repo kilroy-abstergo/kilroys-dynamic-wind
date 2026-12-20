@@ -31,6 +31,7 @@ inline std::wstring wind_headline(const WindDisplay& v) {
     }}
 }
 inline const wchar_t* wind_detail(const WindDisplay& v) {
+    if(v.field.status==FieldStatus::Paused && v.travel_hint)return v.travel_hint;
     if(v.issue==WindIssue::Settings && startup_notice(v.notice))
         return profile_advice(v.notice).brief;
     if (!v.operational) return issue_hint(v.issue);
