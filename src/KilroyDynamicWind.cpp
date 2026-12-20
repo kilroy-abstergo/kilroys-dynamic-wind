@@ -21,6 +21,7 @@ static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates bef
 #include "wind_drive.hpp"
 #include "adaptive_rise.hpp"
 #include "wind_input.hpp"
+#include "travel_resume.hpp"
 #include "switch_4014.hpp"
 #include "adaptive_watch.hpp"
 #include "smart_adaptive.hpp"
@@ -28,6 +29,8 @@ static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates bef
 namespace ids=cdal::ids;
 namespace {
 using namespace kilroy;
+// Published by the matching reader. These fields are diagnostic only.
+std::atomic<unsigned> travelReason{0},travelReady{0},travelJoins{0},travelHits{0};
 constexpr char kOwner[]="Kilroy's Dynamic Wind";
 HMODULE g_module=nullptr;
 WeatherMailbox& mailbox(){static WeatherMailbox m;return m;}
@@ -66,6 +69,8 @@ struct State {
     bool reloadAfterSave=false,recoverySession=false;
     bool policyOnly=false;
     ProfileNotice notice=ProfileNotice::None;
+    TravelWait travelWait;
+    unsigned lastJoined=0;
     bool panel=false,dirty=false,degraded=false,providerSeen=false,keysLoaded=false,reportPending=true;
     bool controllerHints=false;
     uint64_t saveAt=0,saveDeadline=0,readAt=0,reportRetryAt=0,lastTick=0,lastHits=0,adjustments=0,saveAttempts=0;
@@ -459,6 +464,13 @@ ReportPair capture_report(){
     const auto advice=reader_advice(s.reader);
     add("switch_probe",handoff::fault.load()?"fault":handoff::available.load()?"4014_ready":"off");
     add("switch_state",gate_name(s.observation.gate));
+    add("travel_detail",travel_name(TravelNote(travelReason.load())));
+    add("travel_ready_events",std::to_string(travelReady.load()));
+    add("travel_confirmations",std::to_string(travelHits.load()));
+    add("travel_reconnections",std::to_string(travelJoins.load()));
+    add("travel_paused_ms",std::to_string(s.travelWait.elapsed(s.lastTick)));
+    add("travel_last_long_pause_ms",std::to_string(s.travelWait.lastDuration));
+    add("travel_last_long_reason",s.travelWait.lastDuration?travel_name(s.travelWait.lastReason):"none");
     add("switch_path",handoff::fault.load()?"BSX only after read fault":handoff::available.load()?
         "BSX with 4014 fallback":"BSX only. Waiting for control is required during loads.");
     add("bsx_field_recoveries",std::to_string(s.fieldRecoveries));
@@ -507,6 +519,12 @@ ReportPair capture_report(){
     add("smart_override_resumes",std::to_string(s.smart.resumes));
     add("smart_override_withdrawals",std::to_string(s.smart.withdrawals));
     add("smart_override_scaled_polls",std::to_string(s.smart.scaledPolls));
+    add("smart_direct_jitter_polls",std::to_string(s.smart.delayed));
+    add("smart_witnessed_jitter_polls",std::to_string(s.smart.extended));
+    add("smart_age_ms",std::to_string(s.smart.ageMs));
+    add("smart_late_releases",std::to_string(s.smart.releaseCount));
+    add("smart_fresh_returns",std::to_string(s.smart.quickReturns));
+    add("smart_poll_gap_ms",std::to_string(s.smart.gapMs));
     add("wind_calls_stalled",s.monitor.calls.stalled?"yes":"no");
     add("hud_recoveries",std::to_string(s.monitor.recoveries));
     add("automatic_fault_cards",std::to_string(s.monitor.cards));
@@ -660,7 +678,8 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
         s.reportPending=true;
         event(Level::Info,"WEATHER","KDW-I409",std::string(approved?"Smart resumed ":"Smart stopped ")+
             s.smart.reason+" count="+std::to_string(raw.overrides)+" mask="+std::to_string(raw.mask)+
-            " controller="+std::to_string(raw.evidence.controller)+" single_ms="+std::to_string(s.smart.oneMs));
+            " controller="+std::to_string(raw.evidence.controller)+" single_ms="+std::to_string(s.smart.oneMs)+
+            " age_ms="+std::to_string(s.smart.ageMs)+" gap_ms="+std::to_string(s.smart.gapMs));
     }
     const auto field=observed_field(w,now);
     service_reader_files(s,w,field,now);
@@ -682,7 +701,7 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     const bool guarding=guard.active();
     const bool live=reader==ReaderState::Live && !monitor.previousBypass && !monitor.reader.unstable &&
                     !s.invalid && !checking && c.wind.mode==s.display.mode;
-    const auto command=guard.follow(c.wind,s.front,w,s.observation,monitor.meter,requested,now,live);
+    auto command=guard.follow(c.wind,s.front,w,s.observation,monitor.meter,requested,now,live);
     if(guard.active()!=guarding){
         if(guard.active())++s.drive.episodes;
         s.reportPending=true;
@@ -697,7 +716,9 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     watch.sample(w,c.wind,now);
     const bool fast=watch.recover(now,w,c.wind,operational,missedPause || edited || checking ||
         dt>1.5 || c.wind.mode!=s.display.mode,command,previousFactor);
-    const float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause,fast);
+    float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause,fast);
+    s.smart.releaseFactor(previousFactor,command,applied,safeWeather && operational && !checking &&
+        !missedPause && !edited && !monitor.reader.unstable && dt<=.2 && c.wind.mode==s.display.mode);
     if(watch.loading!=oldLoad || oldReturns!=watch.returns){
         s.reportPending=true;
         if(watch.loading!=oldLoad)event(Level::Info,"TRAVEL","KDW-I407",watch.loading?
@@ -834,6 +855,21 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
            (w.gate==Gate::Bridge && watch.shortPolls==1) ||
            (w.gate==Gate::Corroborated && watch.confirmedPolls==1))s.reportPending=true;
     }
+    const auto joins=travelJoins.load();
+    if(s.lastJoined!=joins){
+        s.lastJoined=joins;s.reportPending=true;
+        event(Level::Info,"TRAVEL","KDW-I411","play rechecked on four fresh pairs, total="+std::to_string(joins));
+    }
+    const auto wait=s.travelWait.update(world_paused(w,now),now,TravelNote(travelReason.load()));
+    if(wait==TravelWait::Change::Long){
+        s.reportPending=true;
+        event(Level::Info,"TRAVEL","KDW-I410",std::string("waiting, source=")+travel_name(s.travelWait.recent)+
+              " ready_events="+std::to_string(travelReady.load())+" gate="+gate_name(w.gate));
+    }else if(wait==TravelWait::Change::Ended){
+        s.reportPending=true;
+        event(Level::Info,"TRAVEL","KDW-I412",std::string("pause ended, last_source=")+travel_name(s.travelWait.lastReason)+
+              " duration_ms="+std::to_string(s.travelWait.lastDuration)+" gate="+gate_name(w.gate));
+    }
     s.observation=w;
     const bool urgent=!s.lastTick || view.issue!=s.display.issue;
     const bool statusChange=urgent || view.notice!=s.display.notice || reader!=s.reader || view.mode!=s.display.mode ||
@@ -905,6 +941,7 @@ DWORD WINAPI start(LPVOID){
         InputContinuity input;
         uint64_t healthAt=0,reportAt=0;
         HudDemand hudDemand;
+        bool statusOpen=false;
         auto previousHud=HudRequest::Hidden;
         // A physical key already down when a new binding takes effect needs a release.
         auto held=sample_primaries(s.cfg.keys,key_is_down);
@@ -937,14 +974,21 @@ DWORD WINAPI start(LPVOID){
             const auto padEvents=menu.take_pad_events();
             const auto w=mailbox().get();
             const bool inputReady=input.ready(w,GetTickCount64());
-            bool allowed=inputReady && game && s.menuEnabled && !menuOpen && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded);
+            bool shortcuts=game && s.menuEnabled && !menuOpen && s.cfg.keysOn && (s.cfg.bindingsOK||s.keysLoaded);
             GUITHREADINFO gui{sizeof(gui)};
-            if(game && inputReady && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
-                if(gui.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE))allowed=false;
+            if(shortcuts && GetGUIThreadInfo(GetWindowThreadProcessId(game,nullptr),&gui)){
+                if(gui.flags&(GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE))shortcuts=false;
                 if(gui.hwndFocus){wchar_t cls[64]{};GetClassNameW(gui.hwndFocus,cls,64);
-                    if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))allowed=false;}
+                    if(!_wcsicmp(cls,L"Edit")||!_wcsnicmp(cls,L"RichEdit",8))shortcuts=false;}
             }
-            const auto mods=shortcut_modifiers(s.cfg.keys,physical,allowed,held_modifiers);
+            const bool allowed=shortcuts && inputReady;
+            const bool inspect=shortcuts && s.cfg.hud && !inputReady && world_paused(w,now) && !profile.reset;
+            const auto mods=shortcut_modifiers(s.cfg.keys,physical,allowed || inspect,held_modifiers);
+            if(!inspect)statusOpen=false;
+            if(paused_panel_press(s.cfg.keys,physical,held,mods,inspect && !padEvents)){
+                statusOpen=!statusOpen;
+                if(statusOpen)s.reportPending=true;
+            }
             const auto pressed=sample_actions(s.cfg.keys,keys,held,physical,mods,padEvents,allowed,now);
             const bool adjusting=manual_adjustment(pressed,keys,allowed && s.cfg.valid && s.ready);
             if(std::any_of(pressed.begin(),pressed.end(),[](bool active){return active;}) &&
@@ -992,11 +1036,13 @@ DWORD WINAPI start(LPVOID){
             tick_engine(engineNow,latest,menu,game && !menuOpen && s.hudOK &&
                         hud_enabled(s.menuEnabled,s.cfg.hud,view.options),game && !menuOpen);
             if(latest.gate!=Gate::Loading)menu.refresh(now);
+            const bool status=statusOpen && inspect && !menuOpen && world_paused(latest,engineNow);
+            if(!status)statusOpen=false;
             const bool displayHud=s.hudOK && hud_enabled(s.menuEnabled,s.cfg.hud,view.options) &&
-                !suppress_overlay(latest,engineNow,s.monitor);
+                (status || !suppress_overlay(latest,engineNow,s.monitor));
             if(adjusting)s.monitor.adjust();
-            const auto alert=s.monitor.banner(engineNow,view.panel);
-            const auto demand=hudDemand.choose(engineNow,game && displayHud,view.panel,alert,
+            const auto alert=status?HudAlert{}:s.monitor.banner(engineNow,view.panel);
+            const auto demand=hudDemand.choose(engineNow,game && displayHud,view.panel || status,alert,
                 s.cfg.welcome && !s.monitor.bootFault,s.monitor.played,menuOpen,adjusting,
                 allowed && s.cfg.valid && s.ready && s.hud.slider_active());
             if(demand==HudRequest::Hidden){
@@ -1009,7 +1055,13 @@ DWORD WINAPI start(LPVOID){
                         s.hud.welcome(engineNow);
                     }
                 }else{
-                    s.hud.presentation(s.display,view.panel,view.options);
+                    if(status){
+                        auto info=s.display;
+                        info.field={FieldStatus::Paused,0,Weather::Unknown};
+                        info.yielding=info.smartProbing=info.smartScaling=info.checkingOverride=false;
+                        info.travel_hint=travel_tip(TravelNote(travelReason.load()));
+                        s.hud.presentation(info,true,view.options);
+                    }else s.hud.presentation(s.display,view.panel,view.options);
                     s.hud.monitor(s.monitor,alert);
                     if(demand!=HudRequest::FinishSlider)s.hud.show(engineNow);
                 }
@@ -1039,6 +1091,10 @@ BOOL WINAPI DllMain(HINSTANCE module,DWORD reason,LPVOID) {
         if(HANDLE thread=CreateThread(nullptr,0,start,nullptr,0,nullptr))CloseHandle(thread);
     }
     return TRUE;
+}
+extern "C" __declspec(dllexport) void __cdecl KilroyTravelNoteV1(unsigned note,unsigned ready,unsigned joined,unsigned pairs) noexcept {
+    if(note>static_cast<unsigned>(kilroy::TravelNote::Rejoined))return;
+    travelReady.store(ready);travelJoins.store(joined);travelHits.store(pairs);travelReason.store(note);
 }
 extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV1(unsigned mask,unsigned state) noexcept {
     try{mailbox().put(weather_message(GetTickCount64(),mask,state));}catch(...){}

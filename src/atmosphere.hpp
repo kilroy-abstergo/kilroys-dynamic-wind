@@ -91,6 +91,7 @@ struct WeatherSample {
     float cover=-1.f; // Missing in V1/V2. A real zero is clear sky.
     WeatherHistory history{};
     Gate gate=Gate::Normal;
+    bool witnessedDry=false;
     bool smartScaling=false; // worker-local decision, never published by BSX
 };
 // Only the source of a corroborated field changed. The current sample is
@@ -129,7 +130,8 @@ inline bool world_paused(const WeatherSample& w,uint64_t now){
 struct Response {float target;bool bypass;};
 inline bool yielding(const WindSettings& s, WeatherSample w,uint64_t now){
     const bool trusted=w.smartScaling && w.overrides==1 && dry_evidence(w.mask) &&
-        w.at && now>=w.at && now-w.at<=300 && (w.gate==Gate::Normal || bridged(w.gate));
+        w.at && now>=w.at && ((w.gate==Gate::Normal && now-w.at<=(w.witnessedDry?sceneDryMs:directDryMs)) ||
+                              (bridged(w.gate) && now-w.at<=300));
     const bool policy=s.curve.cooperate==1 || (s.curve.cooperate==2 && s.mode==Mode::Adaptive && !trusted);
     return policy && fresh(w,now) && w.safe && w.hasController && w.overrides>0 && s.mode!=Mode::Vanilla;
 }

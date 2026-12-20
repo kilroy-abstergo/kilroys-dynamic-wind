@@ -1,3 +1,15 @@
+# Build 067 validation
+
+The release build passed 17 CTest cases and 17 stress suites. Offline tests cover delays at 531, 532, 656, 749 and 750 ms, consecutive interruptions, changes in player or scene and return after travel. The reader was tested with the travel event missing. Live recovery and the cause of the reported freeze remain unverified.
+
+# Build 065 validation
+
+The core and reader passed 17 CTest cases and 17 stress suites. The DLL fixture simulated event 20 being unavailable, a different actor, a cutscene, a save and the title screen. Smart retained direct agreement through 484, 485, 500, 516 and 525 ms. It yielded at 526 ms and during rain. Actual gameplay and the separate fast travel freeze still need verification.
+
+# Build 062 validation
+
+The travel regression uses synthetic player and controller readings, an extended pause, a held shortcut through a load and a fresh panel key. The DLL fixture exercises an interrupted confirmation, a missed movie return, a request with unchanged selector, a save and the title screen. No timer is sufficient to resume wind. Actual gameplay after a series of missions and the separate fast travel freeze require live verification.
+
 # Build 055 validation
 
 The release uses the Smart Adaptive logic from the 054 preview. The version and release channel changed. The maintenance build and a separate build of the public source passed all 16 CTest cases each. The maintenance build also passed 17 stress suites and a simulated day of 5,400,000 worker ticks. The reader lifecycle tests covered five interface versions.

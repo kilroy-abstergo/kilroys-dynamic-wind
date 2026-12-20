@@ -9,6 +9,13 @@ namespace kilroy {
 struct WeatherMessage : WeatherSample {
     bool unavailable=false, captured=false, conflict=false;
     Evidence evidence{};
+    // V5 Agreement already requires the reader to match the player key and generation.
+    bool confirmedPair() const noexcept {
+        return overrides==1 && evidence.state==Proof::Agreement &&
+            dry_evidence(mask) && mask==evidence.player && mask==evidence.controller &&
+            hasController && captured && gate==Gate::Normal && safe && !conflict && !unavailable;
+    }
+    uint64_t directLimit() const noexcept {return confirmedPair()?sceneDryMs:directDryMs;}
 };
 // A reader can only offer the current controller field. The worker owns the
 // policy and re-evaluates freshness on every tick, including a stopped FRAME.
@@ -16,6 +23,7 @@ inline WeatherMessage select_weather(WeatherMessage w,const WindSettings& settin
                                      bool smartApproved=false){
     const auto& e=w.evidence;
     w.smartScaling=smartApproved && operational && settings.mode==Mode::Adaptive && settings.curve.cooperate==2;
+    w.witnessedDry=w.smartScaling && w.confirmedPair();
     if(operational && settings.mode==Mode::Adaptive && (settings.curve.cooperate==0 || w.smartScaling) &&
        (e.state==Proof::Brief || e.state==Proof::Confirmed) && w.gate==Gate::Normal &&
        !w.mask && !e.player && dry_evidence(e.controller) && w.hasController && w.overrides==1 &&

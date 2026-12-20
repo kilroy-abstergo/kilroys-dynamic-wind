@@ -1,6 +1,13 @@
 #pragma once
 #include "switch_state.hpp"
 namespace kilroy {
+inline constexpr uint64_t directDryMs=425; // 250 ms FRAME cadence plus bounded jitter
+// Bound a single late FRAME at two nominal 250 ms intervals plus 25 ms.
+// Only an established, directly agreeing player/controller pair is eligible.
+inline constexpr uint64_t sceneDryMs=525;
+// This longer interval is for recognising a successor and releasing
+// the old multiplier. It does not make a stale reading or vector fresh.
+inline constexpr uint64_t releaseDryMs=750;
 // V5 adds value-only evidence. No player or service identities leave the reader.
 enum class Proof : uint32_t {
     Legacy,Barrier,Blank,Malformed,Unsafe,NoController,NoMask,InvalidMask,Conflict,

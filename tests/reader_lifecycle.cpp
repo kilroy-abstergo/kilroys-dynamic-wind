@@ -1,6 +1,7 @@
 #include <windows.h>
 #ifdef CHECK_V4
 #include "../src/switch_state.hpp"
+#include "../src/travel_resume.hpp"
 #include "../src/weather_evidence.hpp"
 #endif
 #include <bsx/bsx.h>
@@ -14,9 +15,10 @@ bsx_event_fn onFrame=nullptr,onReady=nullptr;
 bsx_event_fn otherEvents[32]{};
 #endif
 bool earlyReady=false,failReady=false,failFrame=false;
-unsigned fieldOverride=0;
+unsigned fieldOverride=0,actorKey=88;
+bool noAfter=false;
 unsigned queries=0,playerReads=0,controllerReads=0;
-enum class Result { Live, Empty, FieldGap, FieldAgrees, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
+enum class Result { Off, Dead, Cut, Live, Empty, FieldGap, FieldAgrees, WorldNotReady, Movie, Truncated, ShortMovie, NoProvider, BadController, ShortController,
     SlowPlayer, SlowController, SwapPlayer, SwapController, Nested, Stop, ShortCloud, BadCloud, OtherCloud, MissingCloud, MissingCount, DelayedCloud,
     ControllerWorldClosed, ThrowLookup, ThrowPlayer, ThrowController, ThrowAfterPause };
 void (*stopReader)()=nullptr;
@@ -38,6 +40,7 @@ bsx_result subscribe(bsx_plugin*,uint32_t event,bsx_event_fn fn,void*){
         onFrame=fn;
     }
 #ifdef CHECK_V4
+    else if(noAfter && event==BSX_EVENT_LOAD_REQUEST_AFTER)return BSX_E_UNAVAILABLE;
     else if(event!=BSX_EVENT_WORLD_READY && event<32)otherEvents[event]=fn;
 #endif
     else return BSX_E_UNAVAILABLE;
@@ -58,10 +61,13 @@ bsx_result unsubscribe(bsx_plugin*,uint32_t event,bsx_event_fn fn){
 bsx_result player(void* context,bsx_world_player_state_v1* out,char* why,size_t size){
     ++playerReads;
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
-    out->world_ready=1;out->has_weather_mask=result!=Result::Empty;
+    out->world_ready=result!=Result::Off;
+    if(result==Result::Dead)out->has_controlled_dead=out->controlled_dead=1;
+    if(result==Result::Cut)out->has_cutscene=out->in_cutscene=1;
+    out->has_weather_mask=result!=Result::Empty;
     out->weather_mask=context==&replacement?32:17;
     if(result==Result::FieldGap || result==Result::FieldAgrees){
-        out->has_weather_mask=result==Result::FieldAgrees;out->weather_mask=32;out->controlled_key=88;
+        out->has_weather_mask=result==Result::FieldAgrees;out->weather_mask=32;out->controlled_key=actorKey;
         out->has_cutscene=out->has_controlled_dead=1;
     }
     if(result==Result::SlowPlayer)Sleep(1600);
@@ -213,6 +219,89 @@ int wmain(int argc,wchar_t** argv){
     CHECK(next(0,1,1,0) && next(0,1,1,0) && next(0,1,1,0));
     ready();
     std::cout<<"PASS corroborated ready-world weather, pause resets and save barrier\n";
+#ifdef CHECK_V5
+    {
+        using Note=kilroy::TravelNote;
+        auto mode=reinterpret_cast<void(*)(unsigned)>(GetProcAddress(core,"ReaderBSXMode"));
+        auto note=reinterpret_cast<unsigned(*)(unsigned)>(GetProcAddress(core,"TravelObserved"));
+        CHECK(mode && note && otherEvents[BSX_EVENT_LOAD_REQUEST_AFTER]);
+        mode(1);result=Result::FieldAgrees;
+        CHECK(next(32,1,1,0) && note(1)>0);
+        auto emit=[](unsigned id,const void* payload=nullptr){otherEvents[id](id,payload,nullptr);};
+        auto checkNote=[&](Note v){return note(0)==unsigned(v);};
+        emit(BSX_EVENT_MOVIE);
+        ready();
+        result=Result::Cut;
+        CHECK(next(0,0) && checkNote(Note::Cutscene));
+        result=Result::Movie;
+        CHECK(next(0,0) && checkNote(Note::Movie));
+        result=Result::Dead;
+        CHECK(next(0,0) && checkNote(Note::Dead));
+        result=Result::Off;
+        CHECK(next(0,0) && checkNote(Note::PlayerOff));
+        Sleep(3100);
+        CHECK(next(0,0) && note(3)==0 && !note(2));
+        result=Result::FieldAgrees;
+        CHECK(next(0,0) && checkNote(Note::Checking) && note(3)==1);
+        CHECK(next(0,0) && note(3)==2);
+        result=Result::WorldNotReady;
+        CHECK(next(0,0) && !note(3) && checkNote(Note::PlayerWait));
+        result=Result::FieldAgrees;
+        CHECK(next(0,0) && next(0,0) && next(0,0) && next(32,1,1,0));
+        CHECK(note(2)==1 && checkNote(Note::Rejoined));
+        emit(BSX_EVENT_MOVIE_AFTER);
+        CHECK(next(32,1,1,0));
+        bsx_load_request_event before{};before.struct_size=sizeof(before);
+        before.requested_stage=255;before.previous_stage=1;
+        bsx_load_request_after_event after{};after.struct_size=sizeof(after);
+        after.requested_stage=255;after.previous_stage=after.current_stage=1;
+        emit(BSX_EVENT_LOAD_REQUEST,&before);
+        emit(BSX_EVENT_LOAD_REQUEST_AFTER,&after);
+        const auto skip=playerReads;
+        CHECK(next(0,0) && playerReads==skip);
+        Sleep(2050);
+        CHECK(next(0,0) && next(0,0) && next(0,0) && next(32,1,1,0));
+        CHECK(note(2)==2 && checkNote(Note::Rejoined));
+        emit(BSX_EVENT_LOAD_REQUEST,&before);
+        emit(BSX_EVENT_SAVE_LOAD);
+        emit(BSX_EVENT_LOAD_REQUEST_AFTER,&after);
+        const auto locked=playerReads;
+        Sleep(2050);
+        CHECK(next(0,0) && playerReads==locked && checkNote(Note::Save));
+        emit(BSX_EVENT_TITLE_SCREEN);
+        CHECK(next(0,0) && playerReads==locked && checkNote(Note::Title));
+        ready();CHECK(next(32,1,1,0) && note(2)==2);
+        result=Result::ControllerWorldClosed;
+        CHECK(next(0,0) && checkNote(Note::ControllerOff));
+        result=Result::FieldAgrees;
+        CHECK(next(32,1,1,0));
+        unload();noAfter=true;CHECK(load(&api));ready();
+        CHECK(!otherEvents[BSX_EVENT_LOAD_REQUEST_AFTER]);
+        CHECK(next(32,1,1,0) && next(32,1,1,0));
+        emit(BSX_EVENT_LOAD_REQUEST,&before);
+        const auto fencedReads=playerReads;
+        CHECK(next(0,0) && playerReads==fencedReads);
+        Sleep(4000);
+        actorKey=89;
+        CHECK(next(0,0) && next(0,0) && next(0,0) && next(0,0) && note(3)==0);
+        actorKey=88;
+        CHECK(next(0,0) && next(0,0) && note(3)==2);
+        result=Result::Cut;CHECK(next(0,0) && note(3)==0);
+        result=Result::FieldAgrees;
+        CHECK(next(0,0) && next(0,0) && next(0,0) && next(32,1,1,0));
+        CHECK(note(2)==1 && checkNote(Note::Rejoined));
+        emit(BSX_EVENT_LOAD_REQUEST,&before);emit(BSX_EVENT_SAVE_LOAD);
+        const auto barrierReads=playerReads;
+        Sleep(4050);
+        CHECK(next(0,0) && playerReads==barrierReads && checkNote(Note::Save));
+        emit(BSX_EVENT_TITLE_SCREEN);
+        CHECK(next(0,0) && playerReads==barrierReads && checkNote(Note::Title));
+        ready();CHECK(next(32,1,1,0));
+        std::cout<<"PASS 4090 without event 20, stale actor refused, cutscene resets, four fresh readings, hard save and title barriers\n";
+        noAfter=false;mode(0);ready();
+        std::cout<<"PASS BSX-only scene and cancelled travel recovery, interrupted proof, save and title hold, diagnostic reasons\n";
+    }
+#endif
     std::cout<<"PASS provider-free readiness, load and title invalidate the diagnostic witness\n";
 #endif
     active=&replacement;

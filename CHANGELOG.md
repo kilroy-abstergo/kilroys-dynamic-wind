@@ -1,3 +1,24 @@
+## 1.8.61 | Build 067 | 19 December 2026
+
+- Smart Adaptive eases back to the game's wind if an established pair of dry readings is late. A fresh matching pair can restore scaling without a full restart after a short delay.
+- A new scene, player change, rain, loading or lost control still cancels the shortcut. Keep the matching reader installed for recovery after travel.
+- F10 and the support report help identify when scaling paused. Keep your existing INI.
+- The reported fast travel freeze still needs a live retest.
+
+## 1.8.59 | Build 065 | 19 December 2026
+
+- F10 can show the cause of a pause without changing settings. Long pauses leave a reason and duration in the local report.
+- Smart keeps scaling through a late frame of up to 525 ms when both readings confirm the same dry field with a single override. A missing player field still has a 300 ms limit.
+- Added a guarded travel check for BSX installations where the after-request event is unavailable. A real save or title still waits for world readiness.
+- Update the core and Adaptive reader together. Keep your INI. Live verification of the reported fast travel freeze remains open.
+
+## 1.8.56 | Build 062 | 19 December 2026
+
+- The panel key can show a read-only reason while normal wind controls are paused. A held key cannot change settings on return.
+- Added guarded recovery on the BSX-only reader path for a missed movie return or a travel request that left the selector unchanged. Four fresh player and controller readings must agree. An elapsed timer alone cannot restore control.
+- The report keeps the duration and last observed reason for a long pause. No automatic popups during loads.
+- Update both the core and Adaptive reader. Keep your INI and saved Weather overrides preference. Live verification of mission travel and the separate hang report remains open.
+
 # Changelog
 
 ## 1.8.49 | Build 055

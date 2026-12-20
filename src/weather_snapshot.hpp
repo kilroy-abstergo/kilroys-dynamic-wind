@@ -57,7 +57,8 @@ struct OverrideEvidence {
         // toggled. A controller-only reading may never change a single bit.
         const bool sameField=mask==ctl || (player.mask && (mask^ctl)==4u);
         const bool adjacent=last && generation==token && key==player.corroborationKey &&
-            sameField && at>last && at-last>=200 && at-last<=300;
+            sameField && at>last && at-last>=200 &&
+            at-last<=(player.mask && priorPlayer ? (direct>=3?releaseDryMs:directDryMs) : 300);
         if(!adjacent){
             *this={};
             if(!player.mask)return Proof::Unproven;

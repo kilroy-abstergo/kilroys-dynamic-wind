@@ -111,9 +111,10 @@ struct WindDisplay {
     int observedCover=-1;
     bool checkingOverride=false,guardActive=false,smartProbing=false,smartScaling=false;
     FullTarget full=FullTarget::None;
+    const wchar_t* travel_hint=nullptr; // Read-only pause panel only.
     bool operator==(const WindDisplay& b) const {
         return smartProbing==b.smartProbing && smartScaling==b.smartScaling &&
-               full==b.full && guardActive==b.guardActive && checkingOverride==b.checkingOverride && skyState==b.skyState && observedCover==b.observedCover && notice==b.notice && weather_hint==b.weather_hint && issue==b.issue && mode == b.mode && resume == b.resume && field == b.field && actual == b.actual &&
+               full==b.full && guardActive==b.guardActive && checkingOverride==b.checkingOverride && skyState==b.skyState && observedCover==b.observedCover && notice==b.notice && travel_hint==b.travel_hint && weather_hint==b.weather_hint && issue==b.issue && mode == b.mode && resume == b.resume && field == b.field && actual == b.actual &&
                target == b.target && preference == b.preference && operational == b.operational && automatic == b.automatic && pace==b.pace && yielding==b.yielding && transition==b.transition && resumeAuto==b.resumeAuto;
     }
 };
