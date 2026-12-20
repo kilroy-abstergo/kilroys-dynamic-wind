@@ -56,6 +56,14 @@ extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned m,un
 #ifdef CHECK_V5
 #include "../src/weather_evidence.hpp"
 static Evidence seen{};
+static unsigned bsxMode=0,detail=0,events=0,joins=0,streak=0;
+extern "C" __declspec(dllexport) void ReaderBSXMode(unsigned n){bsxMode=n;}
+extern "C" __declspec(dllexport) unsigned TravelObserved(unsigned field){
+    return field==0?detail:field==1?events:field==2?joins:streak;
+}
+extern "C" __declspec(dllexport) void KilroyTravelNoteV1(unsigned n,unsigned e,unsigned j,unsigned k){
+    detail=n;events=e;joins=j;streak=k;
+}
 extern "C" __declspec(dllexport) unsigned ReceivedProof(){
     return seen.controller==32 && !seen.player?unsigned(seen.state):0;
 }
@@ -63,7 +71,7 @@ extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned 
         float cover,unsigned long long stamp,Gate g,unsigned player,unsigned ctl,Proof proof){
     seen={player,ctl,proof};
     KilroyPublishWorldV4(m,s,c,n,cover,stamp,g);
-    return 0; // switch-capable mock
+    return bsxMode; // run both switch-capable and BSX-only paths
 }
 #endif
 #endif

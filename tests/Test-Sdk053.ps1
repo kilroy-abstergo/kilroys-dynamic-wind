@@ -6,6 +6,9 @@ $root=Split-Path $PSScriptRoot
 $build=Join-Path $root 'build'
 $reader=Join-Path $build 'KilroyWindWeather.dll'
 $core=Join-Path $build 'KilroyDynamicWind.asi'
+$versionHeader=Get-Content -LiteralPath "$root\src\version.h" -Raw
+if($versionHeader -notmatch '(?m)^#define KILROY_BUILD ([0-9]+)\s*$'){throw 'Missing build number'}
+$expected=[int]$Matches[1]
 $test=Join-Path $build ('compatibility-'+[guid]::NewGuid().ToString('N'))
 $bin=Join-Path $test 'bin64'
 $plugins=Join-Path $bin 'BSX\plugins'
@@ -32,7 +35,7 @@ function Confirm-SdkPair([string]$cdal,[string]$bsx,[string]$lua,[string]$runtim
 Confirm-SdkPair "$bin\cdal.dll" "$bin\BSX.asi" "$plugins\BSX.Lua.dll" '0.10.0' '0.8.0'
 Confirm-SdkPair "$PreviousSdk\lib\cdal.dll" "$PreviousSdk\bsx\bin\BSX.asi" "$PreviousSdk\bsx\bin\BSX.Lua.dll" '0.9.2' '0.7.2'
 function Read-FixtureLayout {
-    & "$root\tools\Inspect-Wind.ps1" -Bin64 $bin -Adaptive -ExpectedBuild 55 -GameVersion 1.0.0.4090
+    & "$root\tools\Inspect-Wind.ps1" -Bin64 $bin -Adaptive -ExpectedBuild $expected -GameVersion 1.0.0.4090
 }
 $clean=@(Read-FixtureLayout)
 $clean | ForEach-Object {"$($_.Check) $($_.Result) $($_.Details)"}
