@@ -1,3 +1,11 @@
+# Build 073 validation
+
+17 CTest cases and five Reader lifecycle runs passed. Two simulated nine-second loading pauses followed by direct fog readings (60 and 40) reached a lower target after 1000 ms versus 3000 ms in 071. These times measure the first target change, not the end of the blend. Twelve negative cases rejected the shorter path. The 750 ms stale cutoff remains unchanged. In four fast travel tests on game build 1.0.0.4090, Smart resumed about one second after the world became playable. Wind strength then eased toward the new target over several seconds. The reported fast travel freeze remains under investigation. F10 during cutscenes still needs separate verification.
+
+# Build 071 validation
+
+All 17 offline CTest cases passed, including repeats of clear, cloud and fog changes, reader stalls, the F10 mismatch hint, bounded history and travel retry spacing. Five DLL lifecycle tests passed with the 0.10.0 SDK and BSX 0.8.0 headers. The four simulated dry transitions retained scaling. Character and scene changes still required three seconds of fresh checks. In-game smoothness and the fast travel freeze need live testing.
+
 # Build 067 validation
 
 The release build passed 17 CTest cases and 17 stress suites. Offline tests cover delays at 531, 532, 656, 749 and 750 ms, consecutive interruptions, changes in player or scene and return after travel. The reader was tested with the travel event missing. Live recovery and the cause of the reported freeze remain unverified.

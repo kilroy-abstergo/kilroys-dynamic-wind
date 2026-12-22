@@ -1,24 +1,24 @@
 # Kilroy's Dynamic Wind
 
-**Wind and Weather · Version 1.8.61 · Build 067**
+**Wind and Weather · Version 1.8.67 · Build 073**
 
 I made this after watching a patch of grass try to leave Pywel on a perfectly sunny afternoon. The tree beside it looked packed too.
 
 Choose how much wind you want on a clear day and let storms build back up. The game keeps control of the weather, gust timing and direction. Kilroy scales the environmental wind strength.
 
-## Smoother Smart Adaptive
+## What's new in Build 073
 
-With one steady dry override, Smart can ease back to the game's wind when a confirmed reading arrives late. After eight consistent readings, a matching update between 525 and 750 ms can recover quickly. Missing player data still has a shorter 300 ms limit. A scene change or loading screen requires a fresh check.
+After fast travel, Smart Adaptive can start bringing the wind back down sooner. In four tests it resumed about one second after the world became playable. Wind strength then eased toward the new target over several seconds.
+
+Changes between clear skies, clouds and fog are smoother. F10 gives more detail when readings arrive late or the installed reader version differs from the core.
 
 ## After a cutscene or fast travel
 
-If the wind stays at 100% after a mission, release your keys and tap **F10**. While the reader is waiting for play, the panel shows what it needs. Tap again to close it. The panel closes automatically when play resumes. If you changed the panel shortcut, use that keyboard binding. The HUD and shortcuts must be enabled.
-
-On the BSX-only path, a missed movie callback or an unchanged travel request can now recover after four fresh, matching player and weather readings. On supported BSX setups missing the after-request event, the reader can also recheck an interrupted request against the same player after a longer wait. A real load, active scene, death or missing player confirmation still leaves the game in control of the wind. Held shortcuts cannot change your settings when you return.
+During loading, the game controls the wind. If the wind stays at 100% once you can move, release your keys and tap **F10**. The panel shows what the reader is waiting for. If you changed the shortcut, use your saved binding. The HUD and shortcuts must be enabled.
 
 ## Smart Adaptive
 
-When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed.
+With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If loading interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
 
 Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
@@ -55,7 +55,7 @@ Close the game first. Back up your Kilroy binaries and settings outside the game
 - **Vortex** · Install Atmosphere with the [Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Choose Core only or Core and Adaptive weather, then enable and deploy.
 - **DMM** · Import DMM Core in Mods → Import and enable it under ASI Mods. For Adaptive, extract DMM Reader manually and merge its bin64 folder into the game root. Only the DMM Core ZIP goes into the manager.
 
-If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 067 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
+If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 073 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
 
 ## What you need
 

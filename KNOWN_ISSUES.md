@@ -1,4 +1,10 @@
-# Troubleshooting · Build 067
+# Troubleshooting · Build 073
+
+## Checking the installation
+
+The report counts successful shorter checks in smart_verified_load_returns. This counts when Smart resumes, before the wind finishes adjusting.
+
+Check reader_disk_version and reader_version_match in the report. F10 can flag a mismatched Reader on disk. Close the game before updating both files. A missing version is reported as unknown. Look for recent_wind_1 through recent_wind_5 for the most recent interruptions, newest first.
 
 ## BSX warning on 1.0.0.4090
 
@@ -12,7 +18,7 @@ If you can move but the reader is still waiting, keep a copy of `bin64/KilroyDyn
 
 ## Smart and 100% wind
 
-When one weather override stays active on a clear, cloudy or foggy day, Smart checks the player and controller readings for at least three seconds. If they agree, Adaptive can resume scaling. Rain, snow, storms, wind alone, conflicting readings and multiple overrides keep this recovery path closed.
+With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If loading interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
 
 Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
@@ -42,7 +48,7 @@ If Manual still shows **Wind inactive**, check the ASI loader, CDAL version, API
 
 ### Manual works but Adaptive has no weather
 
-Check that the reader and core both show Build 067. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
+Check that the reader and core both show Build 073. The reader belongs at `bin64/BSX/plugins/KilroyWindWeather.dll`. Check BSX, BSX.Lua, WorldReady and SnapshotProvider. Remove duplicate Kilroy files. An Auto installation with only the core normally stays in Manual.
 
 If the reader never sends a frame, the mod may have no reliable way to confirm gameplay. In that case it keeps automatic warnings off the loading screen. Open F10 and check `reader_status`, `reader_frames_missing` and the BSX log. The mod can flag an unavailable provider separately when BSX confirms the world is ready.
 

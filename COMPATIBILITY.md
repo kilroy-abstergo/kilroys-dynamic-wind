@@ -1,6 +1,6 @@
-# Adaptive Reader · Build 067 · Version 1.8.61
+# Adaptive Reader · Build 073 · Version 1.8.67
 
-Use this download with **DMM Core 067**. The Atmosphere package already includes the reader.
+Use this download with **DMM Core 073**. The Atmosphere package already includes the reader.
 
 1. Close Crimson Desert. Back up the previous Kilroy files including the INI and its .lastgood copy outside the game folder.
 2. Import DMM Core using **Mods → Import** and enable KilroyDynamicWind under **ASI Mods**. Check for an Update action if replacing a previous version.
