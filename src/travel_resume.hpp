@@ -90,6 +90,21 @@ struct TravelProof {
 };
 // All transient proof and scalar player keys are protected by signalsLock.
 // An unavailable event is distinct from a registered event that never fired.
+// FRAME only. Space failed provider reads during a travel fence.
+// The first healthy sample restores normal cadence for the four checks.
+struct TravelRetry {
+    uint64_t generation=0,due=0;
+    unsigned failures=0;
+    bool waiting(uint64_t gen,uint64_t now,bool eligible) noexcept {
+        if(!eligible || gen!=generation){*this={};generation=gen;}
+        return eligible && now<due;
+    }
+    void observed(uint64_t now,bool failed) noexcept {
+        if(!failed){failures=0;due=0;return;}
+        if(failures<8)++failures;
+        if(failures>=4)due=now+(failures>=8?1000:500);
+    }
+};
 struct TravelGuard {
     TravelProof proof;
     TravelNote barrier=TravelNote::Waiting;

@@ -234,6 +234,24 @@ int main(int argc,char** argv){
         require_test(fs::create_directory(folder),"fresh isolated folder");
         State s(folder,Dispatch::Inline);g_state=&s;
         WindMenu menu;
+        {
+            auto check=std::make_unique<State>(folder,Dispatch::Inline);
+            auto& w=*check;
+            g_state=&w;
+            w.ready=true;w.cfg.wind.mode=Mode::Adaptive;w.cfg.valid=true;
+            w.readerMismatch=true;w.nextFileCheck=90000;
+            auto input=sky_message(10000,32,1,1,1,.3f,10000);
+            tick_engine(10000,input,menu);
+            require_test(w.display.smartHint && wcsstr(wind_detail(w.display),L"Update both"),"mixed build F10 hint");
+            w.readerMismatch=false;
+            for(unsigned i=1;i<=8;++i)w.remember("test_gap",i,32);
+            support_report(10001);
+            auto recent=read_report(folder/L"KilroyDynamicWind-report.txt");
+            require_test(recent.find("recent_wind_1: test_gap tick_ms=8 ")!=std::string::npos &&
+                         recent.find("recent_wind_5: test_gap tick_ms=4 ")!=std::string::npos &&
+                         recent.find("recent_wind_6:")==std::string::npos,"bounded newest-first history");
+            g_state=&s;
+        }
         auto remapped=default_bindings();
         remapped[More]={'W',0,L"W"};
         int samples=0;

@@ -36,6 +36,7 @@ inline const wchar_t* wind_detail(const WindDisplay& v) {
         return profile_advice(v.notice).brief;
     if (!v.operational) return issue_hint(v.issue);
     if(v.notice!=ProfileNotice::None)return profile_advice(v.notice).brief;
+    if(v.smartHint)return v.smartHint;
     if(v.checkingOverride)return L"Checking for a stable return to field weather.";
     if(v.smartProbing)return L"Smart checking one override for steady weather.";
     if(v.yielding)return L"Weather override active. Scaling paused.";

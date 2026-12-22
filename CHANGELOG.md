@@ -1,3 +1,11 @@
+## 1.8.67 | Build 073 | 22 December 2026
+
+- Smart Adaptive can resume after five matching dry readings over at least one second when loading interrupts stable wind control. The usual check takes at least three seconds.
+- Smoother changes between clear skies, clouds and fog reduce brief jumps to 100% when player and controller readings agree.
+- The reader discards old readings after a long frame gap and spaces out failed checks during travel.
+- F10 gives more detail about delayed readings, multiple overrides and mismatched reader versions.
+- The support report records the five most recent interruptions and counts faster recoveries after loading.
+
 ## 1.8.61 | Build 067 | 19 December 2026
 
 - Smart Adaptive eases back to the game's wind if an established pair of dry readings is late. A fresh matching pair can restore scaling without a full restart after a short delay.
