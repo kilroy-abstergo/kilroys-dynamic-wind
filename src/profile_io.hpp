@@ -87,8 +87,13 @@ struct ReaderCheck {
     fs::path folder;
     ReaderFiles files{};
     bool ok=false;
+    std::string (*version)(const wchar_t*)=nullptr;
+    std::string found="unknown";
     void execute() noexcept {
-        try {files=reader_files(folder);ok=true;}catch(...){}
+        try {files=reader_files(folder);
+            if(version && files.reader==Presence::Found)
+                found=version((folder/L"BSX"/L"plugins"/L"KilroyWindWeather.dll").c_str());
+            ok=true;}catch(...){}
     }
 };
 }

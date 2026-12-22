@@ -56,6 +56,12 @@ struct OverrideEvidence {
         // A direct pair can confirm the same dry field with the wind bit
         // toggled. A controller-only reading may never change a single bit.
         const bool sameField=mask==ctl || (player.mask && (mask^ctl)==4u);
+        // Only a direct, consecutive pair can witness a dry weather change.
+        // A character swap, new world or lost poll still starts from zero.
+        const bool change=!sameField && player.mask && priorPlayer && direct>=3 &&
+            last && generation==token && key==player.corroborationKey && at>last &&
+            at-last>=200 && at-last<=directDryMs && at>=first && at-first>=500;
+        if(change){last=at;mask=ctl;return Proof::DryChange;}
         const bool adjacent=last && generation==token && key==player.corroborationKey &&
             sameField && at>last && at-last>=200 &&
             at-last<=(player.mask && priorPlayer ? (direct>=3?releaseDryMs:directDryMs) : 300);

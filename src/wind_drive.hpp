@@ -139,7 +139,8 @@ struct WindDrive {
         if(cmd.bypass || nextStorm || seconds>2. || !std::isfinite(seconds) ||
            !valid_factor(current) || !valid_factor(cmd.target)){
             returned=0;ramp=.5;
-        }else if(resumed || leavingStorm){
+        }else if(resumed || leavingStorm ||
+                 (!hadControl && front.mode==Mode::Adaptive && current>=.99f && cmd.target<.75f)){
             const double drop=double(current)-cmd.target;
             returned=front.last;returnMode=front.mode;
             ramp=.5+std::clamp(drop-.25,0.,.5);

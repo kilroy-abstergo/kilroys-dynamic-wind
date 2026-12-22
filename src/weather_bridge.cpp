@@ -12,6 +12,7 @@ using kilroy::Gate;
 using kilroy::TravelNote;
 using NoteFn=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned);
 kilroy::TravelGuard travel;
+kilroy::TravelRetry travelRetry;
 bool afterSubscribed=false;
 using Publish4=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate);
 using Publish5=unsigned (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate,
@@ -75,7 +76,7 @@ void unwatch(){
 void reset_reader(){
     {std::lock_guard<std::mutex> lock(signalsLock);signals.reset();travel={};loadAt=0;}
     stable={};providerRecovery={};overrideEvidence={};bsxOnlyPath=false;
-    ++epoch;host=nullptr;entered=false;hasFrame=false;last=0;
+    travelRetry={};++epoch;host=nullptr;entered=false;hasFrame=false;last=0;
 }
 struct Observation {
     kilroy::FieldReading field{0,2};
@@ -177,7 +178,8 @@ void publish_weather(bool shuttingDown){
         // BSX-only travel: avoid both getters during the initial load. READY
         // clears the fence immediately. A timeout permits a read, never play.
         const bool closedWorld=publish5 && bsxOnlyPath && entered && before.closed && !retry && !shuttingDown;
-        const bool fenced=closedWorld || (travelling && GetTickCount64()-request<(withoutAfter?4000u:2000u));
+        const bool retryWait=travelRetry.waiting(before.generation,GetTickCount64(),travelling && !closedWorld);
+        const bool fenced=retryWait || closedWorld || (travelling && GetTickCount64()-request<(withoutAfter?4000u:2000u));
         if(fenced){
             sample.field={0,0,Gate::Loading};
         }else if(!shuttingDown && entered){
@@ -185,6 +187,9 @@ void publish_weather(bool shuttingDown){
             // FRAME callback or skip the core release. Retry at normal cadence.
             try{sample=observe(publish5 || publish4 || publish3 || publish2,token);}
             catch(...){sample={};}
+            if(token==epoch && travelling)
+                travelRetry.observed(GetTickCount64(),sample.field.state==2 ||
+                    sample.field.gate==Gate::NotReady || sample.controllerOff);
         }
         // A missing provider, valid cutscene or closed title/save must never
         // be promoted to play just because a timeout has elapsed.
@@ -311,7 +316,7 @@ void publish_weather(bool shuttingDown){
 void world_ready(uint32_t,const void*,void*){
     // WORLD_READY precedes FRAME. Repeated deliveries must not defeat the
     // four Hz limit. No service getter runs until an actual readiness event.
-    ++epoch;entered=true;stable={};providerRecovery={};overrideEvidence={};
+    travelRetry={};++epoch;entered=true;stable={};providerRecovery={};overrideEvidence={};
     std::lock_guard<std::mutex> lock(signalsLock);signals.ready();loadAt=0;
     travel.ready(GetTickCount64(),signals.movies!=0);
 }
@@ -319,6 +324,13 @@ void world_ready(uint32_t,const void*,void*){
 void frame(uint32_t,const void*,void*){
     const auto now=GetTickCount64();
     if(!host || (hasFrame && now-last<250))return;
+    if(hasFrame && now-last>1500){
+        // Discard stale corroboration on the first returning FRAME. Preserve
+        // every load barrier. Reacquire the provider via observe() below.
+        stable={};providerRecovery={};overrideEvidence={};travelRetry={};
+        std::lock_guard<std::mutex> lock(signalsLock);
+        travel.proof.clear();
+    }
     hasFrame=true;last=now;
     publish_weather(false);
 }

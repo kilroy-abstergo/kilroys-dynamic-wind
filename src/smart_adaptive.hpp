@@ -10,10 +10,12 @@ struct SmartAdaptive {
     unsigned mask=0,direct=0,polls=0;
     bool active=false,probing=false,priorDirect=false,priorPair=false;
     uint64_t ageMs=0,gapMs=0,delayed=0;
-    uint64_t extended=0;
+    uint64_t extended=0,dryChanges=0;
     unsigned steady=0;
     bool releasing=false;
     uint64_t releaseCount=0,quickReturns=0;
+    uint64_t loadSince=0,loadReturns=0;
+    bool postLoad=false;
     float startFactor=-1.f;
     // A latched origin avoids compounding the release every worker tick.
     // Deliberately leave the reader and Smart approval off while fading.
@@ -36,15 +38,39 @@ struct SmartAdaptive {
     }
     bool inspect(const WeatherMessage& w,const WindSettings& cfg,uint64_t now,bool ready) noexcept {
         const auto& e=w.evidence;
+        const bool changed=e.state==Proof::DryChange;
         const bool directNow=w.mask && e.player==w.mask && e.controller==w.mask &&
-            dry_evidence(w.mask) && (e.state==Proof::Agreement || e.state==Proof::Training || e.state==Proof::Start);
+            dry_evidence(w.mask) && (changed || e.state==Proof::Agreement || e.state==Proof::Training || e.state==Proof::Start);
         ageMs=w.at && now>=w.at?now-w.at:0;
         const auto budget=directNow?w.directLimit():300u;
         const bool eligible=w.at && w.captured && w.safe && !w.unavailable && !w.conflict &&
             w.gate==Gate::Normal && !world_paused(w,now) && w.hasController && fresh(w,now) && now>=w.at && ageMs<=budget;
+        // A witnessed loading pause can shorten a NEW check. No weather,
+        // multiplier or approval is carried across the boundary.
+        const bool smartReady=ready && cfg.mode==Mode::Adaptive && cfg.curve.cooperate==2;
+        const bool loading=smartReady && w.gate==Gate::Loading && !w.safe &&
+            !w.unavailable && !w.conflict && w.at && now>=w.at;
         const bool next=w.at!=last || w.history.sequence!=sequence;
+        if(loading){
+            if(active && priorPair && steady>=8 && last && w.at>=last && w.at-last<=sceneDryMs)
+                loadSince=w.at;
+            postLoad=false;
+        }else if(!smartReady || !eligible || !directNow || w.overrides!=1 || (next && ageMs>250)){
+            loadSince=0;postLoad=false;
+        }else if(next){
+            if(loadSince){
+                postLoad=w.at>loadSince && w.at-loadSince>=1000 && w.at-loadSince<=120000 &&
+                    w.at>last && sequence && w.history.sequence==sequence+1 && e.state==Proof::Start;
+                loadSince=0;
+            }else if(postLoad){
+                postLoad=w.at>last && w.at-last>=200 && w.at-last<=directDryMs &&
+                    sequence && w.history.sequence==sequence+1 && (mask==e.controller || (mask^e.controller)==4u) &&
+                    (e.state==Proof::Training || e.state==Proof::Agreement);
+            }
+        }
         // The longer interval must be witnessed at BOTH ends. A fresh
         // direct sample cannot extend an expired predecessor.
+        const bool priorConfirmed=priorPair;
         const bool samePair=priorPair && w.confirmedPair();
         const bool unchanged=samePair && mask && (mask==e.controller || (mask^e.controller)==4u);
         const bool established=(active || releasing) && steady>=8 && unchanged &&
@@ -95,7 +121,7 @@ struct SmartAdaptive {
         }
         if(w.overrides!=1){clear(w.overrides?"multiple_overrides":"no_override");return false;}
         const bool matched=w.mask && w.mask==e.player && e.player==e.controller &&
-            (e.state==Proof::Start || e.state==Proof::Training || e.state==Proof::Agreement);
+            (changed || e.state==Proof::Start || e.state==Proof::Training || e.state==Proof::Agreement);
         const bool covered=!w.mask && !e.player && (e.state==Proof::Brief || e.state==Proof::Confirmed);
         if(!dry_evidence(e.controller) || (!matched && !covered)){
             clear(evidence_name(e.state));return false;
@@ -103,7 +129,14 @@ struct SmartAdaptive {
         // A rendering or worker tick is not a new weather observation.
         if(!next)return active;
         const bool sameField=mask==e.controller || (matched && (mask^e.controller)==4u);
-        if(!adjacent || e.state==Proof::Start || !sameField ||
+        // Continue an existing approval only. Never promote a new sequence
+        // or combine this shortcut with late or controller-only evidence.
+        if(changed && active && matched && priorConfirmed && adjacent && !sameField &&
+           gapMs<=directDryMs && ageMs<=250){
+            mask=e.controller;steady=0;++dryChanges;++scaledPolls;
+            reason="smooth_dry_change";return true;
+        }
+        if(changed || !adjacent || e.state==Proof::Start || !sameField ||
            (e.state==Proof::Training && active))clear(gapMs>interval?"poll_gap":
                !sameField?"field_changed":!adjacent?"sequence_changed":"new_evidence");
         if(!start){
@@ -115,14 +148,17 @@ struct SmartAdaptive {
         if(matched && direct<6)++direct;
         // A missing player field may maintain continuity but never authorise
         // takeover. Only a current direct Agreement can finish the check.
-        if(!active && w.at-start>=3000 && polls>=11 && direct>=6 && e.state==Proof::Agreement){
+        const bool fast=postLoad && w.at-start>=1000 && polls>=5 && direct>=5 && w.confirmedPair();
+        if(!active && (fast || (w.at-start>=3000 && polls>=11 && direct>=6 && e.state==Proof::Agreement))){
+            if(fast)++loadReturns;
+            postLoad=false;
             active=true;++resumes;
         }
         probing=!active;
         if(!w.confirmedPair() || !adjacent)steady=0;
         else if(steady<8)++steady;
         if(active)++scaledPolls;
-        reason=active?(covered?"scaling_covered_dry":"scaling_confirmed_dry"):"checking_dry_field";
+        reason=fast?"verified_load_return":active?(covered?"scaling_covered_dry":"scaling_confirmed_dry"):"checking_dry_field";
         return active;
     }
 };

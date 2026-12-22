@@ -50,6 +50,15 @@ struct State {
     AdaptiveWatch watch;
     SmartAdaptive smart;
     uint64_t nextFileCheck=0;
+    std::string readerVersion="unknown";
+    bool readerMismatch=false;
+    // Bounded session history, serialised only when a report is due.
+    struct Entry {const char* reason=nullptr;uint64_t when=0;unsigned mask=0;};
+    Entry recent[5]{};
+    unsigned recentCount=0;
+    void remember(const char* reason,uint64_t now,unsigned mask){
+        recent[recentCount++%5]={reason,now,mask};reportPending=true;
+    }
     WeatherLogGate weatherLog;
     WeatherTrace weatherTrace;
     Monitor monitor;
@@ -96,13 +105,16 @@ fs::path sibling(const wchar_t* name){
     wchar_t path[32768]{};const DWORD n=GetModuleFileNameW(g_module,path,32768);
     return fs::path(std::wstring(path,n)).parent_path()/name;
 }
-std::string game_version(){
-    wchar_t path[32768]{};if(!GetModuleFileNameW(nullptr,path,32768))return "unknown";
+std::string binary_version(const wchar_t* path){
     DWORD unused=0, size=GetFileVersionInfoSizeW(path,&unused);if(!size)return "unknown";
     std::vector<BYTE> bytes(size);if(!GetFileVersionInfoW(path,0,size,bytes.data()))return "unknown";
     VS_FIXEDFILEINFO* v=nullptr;UINT len=0;
     if(!VerQueryValueW(bytes.data(),L"\\",reinterpret_cast<void**>(&v),&len)||len<sizeof(*v))return "unknown";
     char s[80];sprintf_s(s,"%u.%u.%u.%u",HIWORD(v->dwFileVersionMS),LOWORD(v->dwFileVersionMS),HIWORD(v->dwFileVersionLS),LOWORD(v->dwFileVersionLS));return s;
+}
+std::string game_version(){
+    wchar_t path[32768]{};
+    return GetModuleFileNameW(nullptr,path,32768)?binary_version(path):"unknown";
 }
 void event(Level lv,const char* area,const char* id,const std::string& msg){
     if(g_state){g_state->diag.write(lv,area,id,msg);if(lv>=Level::Warning)g_state->reportPending=true;}
@@ -494,14 +506,25 @@ ReportPair capture_report(){
     add("switch_recoveries",std::to_string(s.switchCount));
     add("last_switch_guard",gate_name(s.lastGate));
     add("reader_status",advice.code);add("reader_hint",advice.help);
-    add("adaptive_reason",adaptive_reason(s.display,s.reader,s.monitor.previousBypass));
-    add("adaptive_status",bridged(s.observation.gate) && s.reader==ReaderState::Live &&
+    const bool easing=s.smart.releasing && !s.monitor.previousBypass;
+    add("adaptive_reason",easing?"late_pair_release":adaptive_reason(s.display,s.reader,s.monitor.previousBypass));
+    add("adaptive_status",easing?"Late reading. Easing toward game wind.":bridged(s.observation.gate) && s.reader==ReaderState::Live &&
         s.display.operational && !s.monitor.previousBypass?
         "Adaptive active. Using a corroborated controller field.":menu_status(s.display,s.reader));
     add("native_bypass",s.monitor.previousBypass?"yes":"no");
     add("adaptive_weather_gaps",std::to_string(s.adaptiveHistory.gaps));
     add("adaptive_weather_returns",std::to_string(s.adaptiveHistory.returns));
     add("adaptive_last_gap",s.adaptiveHistory.gaps?reader_advice(s.adaptiveHistory.lastGap).code:"none");
+    add("reader_disk_version",s.readerVersion);
+    add("reader_version_match",s.readerMismatch?"no":s.readerVersion=="unknown"?"unknown":"yes");
+    add("smart_verified_load_returns",std::to_string(s.smart.loadReturns));
+    add("smart_dry_transitions",std::to_string(s.smart.dryChanges));
+    for(unsigned i=0;i<5 && i<s.recentCount;++i){
+        const auto& item=s.recent[(s.recentCount-1-i)%5];
+        const std::string value=std::string(item.reason)+" tick_ms="+std::to_string(item.when)+" mask="+std::to_string(item.mask);
+        const auto key="recent_wind_"+std::to_string(i+1);
+        add(key.c_str(),value);
+    }
     add("reader_file",presence_name(s.files.reader));add("reader_loaded",s.files.readerLoaded?"yes":"no");
     add("bsx_file",presence_name(s.files.host));add("bsx_loaded",s.files.hostLoaded?"yes":"no");
     add("bsx_lua_file",presence_name(s.files.lua));add("bsx_lua_loaded",s.files.luaLoaded?"yes":"no");
@@ -579,7 +602,7 @@ ReportPair capture_report(){
         add("weather_trace_evicted",std::to_string(s.weatherTrace.evicted));
         add("weather_trace_csv",s.weatherTrace.csv());
     }
-    add("override_bypass",s.display.yielding?"active":"inactive");
+    add("override_bypass",easing?"easing":s.display.yielding?"active":"inactive");
     add("target_percent",std::to_string(s.display.target));
     add("mode",mode_name(c.wind.mode));add("choice",c.automatic?"Auto":"explicit");add("schema",c.legacy?"legacy":"2");
     add("config",c.valid?"valid":"invalid, native");add("hud",!c.hud?"disabled":(s.hudOK?"initialized":"unavailable"));
@@ -650,16 +673,30 @@ void monitor_calls(State& s,const WeatherMessage& w,uint64_t now,bool playing){
 void service_reader_files(State& s,const WeatherMessage& w,const FieldState& field,uint64_t now){
     // File presence is diagnostic only. An unavailable drive must not delay
     // bypass, input processing or use of a live published weather sample.
+    auto accept=[&](const ReaderCheck& check){
+        const auto& a=s.files;const auto& b=check.files;
+        const bool changed=a.reader!=b.reader || a.host!=b.host || a.lua!=b.lua ||
+            a.misplaced!=b.misplaced || a.readerLoaded!=b.readerLoaded || a.hostLoaded!=b.hostLoaded ||
+            a.luaLoaded!=b.luaLoaded || a.misplacedLua!=b.misplacedLua || a.startup!=b.startup ||
+            a.travelLoaded!=b.travelLoaded || a.worldOff!=b.worldOff || a.snapshotsOff!=b.snapshotsOff ||
+            s.readerVersion!=check.found;
+        if(!changed)return;
+        s.files=b;s.readerVersion=check.found;s.reportPending=true;
+        const bool mismatch=check.found!="unknown" && check.found!=KILROY_FILE_VERSION_STRING;
+        if(mismatch && !s.readerMismatch)event(Level::Warning,"READER","KDW-W211",
+            "Reader on disk "+check.found+" differs from core " KILROY_FILE_VERSION_STRING ". Update both together.");
+        s.readerMismatch=mismatch;
+    };
     if(auto result=s.fileCheck.poll()){
-        if(result->ok){s.files=result->files;s.reportPending=true;}
+        if(result->ok)accept(*result);
         else s.nextFileCheck=now+10000;
     }
     if(now>=s.nextFileCheck && !s.fileCheck.busy()){
         s.nextFileCheck=now+(field.status==FieldStatus::Waiting && !w.at?10000:60000);
-        ReaderCheck request{s.dir};
+        ReaderCheck request{s.dir};request.version=binary_version;
         if(s.dispatch==Dispatch::Inline){
             request.execute();
-            if(request.ok)s.files=request.files;
+            if(request.ok)accept(request);
         }else if(!s.fileCheck.submit(std::move(request)))s.nextFileCheck=now+10000;
     }else if((w.at && !s.observation.at) || (field.status!=s.display.field.status &&
              (field.status==FieldStatus::Stale || s.display.field.status==FieldStatus::Stale ||
@@ -675,6 +712,7 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     const bool approved=s.smart.inspect(raw,c.wind,now,safeWeather);
     const auto w=select_weather(raw,c.wind,now,safeWeather,approved);
     if(wasSmart!=approved){
+        if(!approved)s.remember(s.smart.lastStop,now,raw.mask);
         s.reportPending=true;
         event(Level::Info,"WEATHER","KDW-I409",std::string(approved?"Smart resumed ":"Smart stopped ")+
             s.smart.reason+" count="+std::to_string(raw.overrides)+" mask="+std::to_string(raw.mask)+
@@ -760,6 +798,15 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     view.checkingOverride=operational && checking;
     view.smartProbing=operational && s.smart.probing;
     view.smartScaling=operational && w.smartScaling;
+    if(operational && (view.mode==Mode::Adaptive || view.automatic) && !world_paused(w,now)){
+        if(s.readerMismatch)view.smartHint=L"Core and Reader differ. Update both together.";
+        else if(s.smart.releasing && !command.bypass)view.smartHint=L"Late reading. Easing back to game wind.";
+        else if(view.smartProbing)view.smartHint=L"Game wind while Smart checks 3s of dry weather.";
+        else if(view.yielding && raw.overrides>1)view.smartHint=L"Multiple overrides. Game controls wind.";
+        else if(view.yielding && raw.conflict)view.smartHint=L"Weather readings disagree. Game controls wind.";
+        else if(view.yielding && raw.mask && !dry_evidence(raw.mask))view.smartHint=L"Weather override. Game controls wind.";
+        else if(field.status==FieldStatus::Stale)view.smartHint=L"Reader delayed. Waiting for fresh readings.";
+    }
     view.transition=s.front.pending!=s.front.current;
     auto& trace=s.editWindow;
     if(!continuous)trace={};
@@ -780,7 +827,9 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     if(bridged(w.gate) && !command.bypass)view.weather_hint=L"Confirmed backup weather";
     describe_sky(view,c.wind,s.front,w);
     view.full=full_target(view,c.wind,s.front,command);
+    const bool waitingBefore=s.adaptiveHistory.waiting;
     s.adaptiveHistory.observe(view,reader,command.bypass);
+    if(!waitingBefore && s.adaptiveHistory.waiting)s.remember(reader_advice(reader).code,now,w.mask);
     const auto oldMeasured=watch.measuredMs;
     watch.measure(now,view,command,applied,monitor.meter);
     if(watch.measuredMs!=oldMeasured){
@@ -862,6 +911,7 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     }
     const auto wait=s.travelWait.update(world_paused(w,now),now,TravelNote(travelReason.load()));
     if(wait==TravelWait::Change::Long){
+        s.remember(travel_name(s.travelWait.recent),now,w.mask);
         s.reportPending=true;
         event(Level::Info,"TRAVEL","KDW-I410",std::string("waiting, source=")+travel_name(s.travelWait.recent)+
               " ready_events="+std::to_string(travelReady.load())+" gate="+gate_name(w.gate));
@@ -1058,7 +1108,7 @@ DWORD WINAPI start(LPVOID){
                     if(status){
                         auto info=s.display;
                         info.field={FieldStatus::Paused,0,Weather::Unknown};
-                        info.yielding=info.smartProbing=info.smartScaling=info.checkingOverride=false;
+                        info.smartHint=nullptr;info.yielding=info.smartProbing=info.smartScaling=info.checkingOverride=false;
                         info.travel_hint=travel_tip(TravelNote(travelReason.load()));
                         s.hud.presentation(info,true,view.options);
                     }else s.hud.presentation(s.display,view.panel,view.options);

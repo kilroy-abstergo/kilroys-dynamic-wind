@@ -11,7 +11,7 @@ inline constexpr uint64_t releaseDryMs=750;
 // V5 adds value-only evidence. No player or service identities leave the reader.
 enum class Proof : uint32_t {
     Legacy,Barrier,Blank,Malformed,Unsafe,NoController,NoMask,InvalidMask,Conflict,
-    Primary,Missing,ClearBackup,Multi,NotDry,Training,Agreement,Brief,Confirmed,Unproven,Start
+    Primary,Missing,ClearBackup,Multi,NotDry,Training,Agreement,Brief,Confirmed,Unproven,Start,DryChange
 };
 struct Evidence {
     unsigned player=0,controller=0;
@@ -36,6 +36,7 @@ inline const char* evidence_name(Proof proof) noexcept {
     case Proof::Multi:return "multiple_overrides";
     case Proof::NotDry:return "unsafe_weather_for_bridge";
     case Proof::Training:return "checking_agreement";
+    case Proof::DryChange:return "continuous_dry_change";
     case Proof::Start:return "new_dry_sequence";
     case Proof::Agreement:return "sources_agree";
     case Proof::Brief:return "single_missing_field";
