@@ -47,6 +47,16 @@ int main(){
     MUST(sample_actions(k,keys,held,now,0,0,true,2000001)==none);
     MUST(sample_actions(k,keys,held,{},0,0,true,2000040)==none);
     MUST(sample_actions(k,keys,held,now,0,0,true,2000080)[Panel]);
+    TravelRetry retry;
+    MUST(!retry.waiting(1,1000,true));
+    for(int i=0;i<4;++i)retry.observed(1000+i*250,true);
+    MUST(retry.waiting(1,2000,true) && !retry.waiting(1,2250,true));
+    for(int i=0;i<4;++i)retry.observed(2250+i*500,true);
+    MUST(retry.waiting(1,4500,true) && !retry.waiting(1,4750,true));
+    retry.observed(4750,false);
+    MUST(!retry.waiting(1,5000,true) && retry.failures==0);
+    for(int i=0;i<8;++i)retry.observed(5000+i*1000,true);
+    MUST(!retry.waiting(2,12250,true));
     TravelWait wait;
     using Change=TravelWait::Change;
     MUST(wait.update(true,0,TravelNote::Request)==Change::None);
@@ -61,6 +71,49 @@ int main(){
     // Reproduce the observed late FRAME with a confirmed dry player and
     // controller. A wet field, a switch and stale samples must still yield.
     cfg.curve.cooperate=2;
+    // Reproduce both nine-second pauses, with a fresh reader sequence.
+    for(int test=0;test<14;++test){
+        SmartAdaptive smart;
+        WeatherMailbox box;
+        uint64_t at=10000;
+        auto read=[&](unsigned m,Proof proof,unsigned count=1){
+            auto msg=sky_message(at,m,1,1,count,.4f,at);
+            msg.evidence={m,m,proof};
+            box.put(msg);
+            return smart.inspect(box.get(),cfg,at,true);
+        };
+        for(int i=0;i<18;++i){at+=250;read(56,Proof::Agreement);}
+        MUST(smart.active);
+        for(int i=0;i<36;++i){
+            at+=250;
+            auto pause=weather_message(at,0,0);
+            pause.gate=test==2?Gate::Movie:Gate::Loading;
+            box.put(pause);
+            MUST(!smart.inspect(box.get(),cfg,at,test!=3));
+        }
+        for(int i=0;i<=4;++i){
+            at+=(i==3 && test==4)?450:250;
+            unsigned mask=test==0?60:40;
+            Proof proof=i==0?Proof::Start:i==1?Proof::Training:Proof::Agreement;
+            if(i==2){
+                if(test==5)proof=Proof::Start;
+                if(test==6)mask=29;
+                if(test==7)proof=Proof::Conflict;
+                if(test==8)proof=Proof::Brief;
+                if(test==9)mask=32;
+                if(test==10)box.put(weather_message(at-1,0,2));
+                if(test==11)proof=Proof::DryChange;
+            }
+            if(test==12 && !i)proof=Proof::Agreement;
+            const bool expected=i==4 && test<2;
+            MUST(read(mask,proof,test==13 && i==2?2:1)==expected);
+            MUST(smart.inspect(box.get(),cfg,at+120,true)==expected);
+        }
+        MUST(smart.loadReturns==unsigned(test<2));
+        for(int i=0;i<15;++i){at+=250;read(test==0?60:40,Proof::Agreement);}
+        MUST(smart.active && smart.loadReturns==unsigned(test<2));
+    }
+    std::cout<<"PASS two verified load returns at 1000 ms and twelve fallback cases\n";
     for(auto gap:{484u,485u,500u,516u,525u,526u,531u,532u,656u,749u,750u,751u}){
         SmartAdaptive smart;
         WeatherMessage raw;

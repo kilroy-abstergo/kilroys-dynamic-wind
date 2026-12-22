@@ -390,6 +390,26 @@ void replay(){
         alt=playerData.weather_mask=flags;playerData.has_weather_mask=1;
         for(int i=0;i<12;++i){auto sample=decide();REQUIRE(!sample.smartScaling && yielding(settings,sample,clockMs));}
         REQUIRE(decide().smartScaling);
+        for(unsigned sky:{32u,48u,56u,48u,32u,flags}){
+            alt=playerData.weather_mask=sky;
+            for(int frameNumber=0;frameNumber<4;++frameNumber){
+                auto w=decide();REQUIRE(w.smartScaling && !yielding(settings,w,clockMs));
+                REQUIRE(!response(settings,true,w,clockMs).bypass);
+            }
+        }
+        REQUIRE(smart.dryChanges>=5);
+        for(int n=0;n<96;++n){
+            const unsigned dry[]={32u,48u,56u,48u};
+            alt=playerData.weather_mask=dry[n%4];
+            for(int j=0;j<6;++j){
+                auto w=decide();REQUIRE(w.smartScaling && !response(settings,true,w,clockMs).bypass);
+                REQUIRE(smart.inspect(mailbox.get(),settings,clockMs+15,true));
+            }
+        }
+        read(1750);REQUIRE(!smart.inspect(mailbox.get(),settings,clockMs,true));
+        alt=playerData.weather_mask=flags;
+        for(int j=0;j<14;++j)decide();
+        REQUIRE(smart.active);
         for(unsigned i=0;i<20;++i){
             alt=playerData.weather_mask=flags^((i%2)?0u:4u);
             REQUIRE(decide().smartScaling);
