@@ -124,7 +124,7 @@ struct WindDrive {
     double ramp=.5;
     Mode returnMode=Mode::Vanilla;
     float apply(const Front& front,float current,Response cmd,double seconds,
-             bool worldStop=false,bool missedStop=false,bool recovering=false) noexcept {
+             bool worldStop=false,bool missedStop=false,bool recovering=false,bool verifiedReturn=false) noexcept {
         // Keep the target and wind model intact. Shape only the initial rate
         // after a genuine pause or a confirmed storm exit. The ramp width is
         // fixed at entry so later changes in cover cannot restart the clock.
@@ -156,7 +156,7 @@ struct WindDrive {
         const bool interrupted=!hadControl || worldStop || missedStop || resumed || leavingStorm;
         previousTarget=cmd.target;
         hadControl=!cmd.bypass && seconds<=2.0;
-        const float normal=front.apply(current,cmd,seconds,ramp,returned,recovering);
+        const float normal=front.apply(current,cmd,seconds,ramp,returned,recovering,verifiedReturn);
         return edit.follow(current,normal,front,cmd,tick,interrupted);
     }
 };

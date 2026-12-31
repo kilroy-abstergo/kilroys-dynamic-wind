@@ -93,6 +93,7 @@ struct WeatherSample {
     Gate gate=Gate::Normal;
     bool witnessedDry=false;
     bool smartScaling=false; // worker-local decision, never published by BSX
+    float precip=-1.f; // V6 optional controller reading, not a physical unit
 };
 // Only the source of a corroborated field changed. The current sample is
 // real, and the mailbox must not have skipped a poll or seen a barrier.
@@ -346,7 +347,39 @@ inline Response sunny_breeze(const WindSettings& s,WeatherSample sample,Weather 
     cmd.target=std::clamp(float(cmd.target-s.calm*depth*lull),0.f,cmd.target);
     return cmd;
 }
+// Shape the selected wet lift only after three independent agreeing frames.
+// A zero during a wet mask can be an empty controller. Never infer clear sky.
+struct WetTrend {
+    Weather kind=Weather::Unknown;
+    uint64_t last=0,seq=0;
+    unsigned count=0;
+    float level=0;
+    bool tracking=false;
+    Response follow(const WindSettings& s,const WeatherSample& w,Weather current,Response base,uint64_t now){
+        if(base.bypass || s.mode!=Mode::Adaptive || !w.safe || !w.hasController || w.overrides ||
+           w.gate!=Gate::Normal || !w.at || now<w.at || now-w.at>425 || !w.history.sequence ||
+           !valid_factor(w.precip) || w.precip<=0 || (w.mask&3u)==3u ||
+           (current!=Weather::Rain && current!=Weather::Snow) || current!=classify(w.mask) ||
+           base.target>=1.f || base.target!=adaptive_target(current,s.calm,s.curve)){
+            *this={};return base;
+        }
+        if(last!=w.at || seq!=w.history.sequence){
+            if(kind!=current || seq+1!=w.history.sequence || w.at<=last ||
+               w.at-last<200 || w.at-last>425)*this={};
+            level=count?level+.25f*(w.precip-level):w.precip;
+            if(count<3)++count;
+            kind=current;last=w.at;seq=w.history.sequence;
+            tracking=count>=3;
+        }
+        if(!tracking)return base;
+        // Keep snow conservative because the field may include a blizzard.
+        const float depth=current==Weather::Rain?.40f:.12f;
+        const float strength=level*level*(3.f-2.f*level);
+        return {base.target-(base.target-s.calm)*depth*(1.f-strength),false};
+    }
+};
 struct Front {
+    WetTrend wet{};
     RainArrival arrival{};
     CloudTrack sky;
     WeatherHistory seen{};
@@ -423,7 +456,7 @@ struct Front {
     float pendingTarget=1;
     Response resolve(const WindSettings& s,bool operational,WeatherSample sample,uint64_t now) {
         const auto base=resolve_base(s,operational,sample,now);
-        return arrival.follow(s,sample,current,base,now);
+        return arrival.follow(s,sample,current,wet.follow(s,sample,current,base,now),now);
     }
     Response resolve_base(const WindSettings& s,bool operational,const WeatherSample& sample,uint64_t now) {
         const auto raw=response(s,operational,sample,now);
@@ -564,7 +597,7 @@ struct Front {
         return sunny_breeze(s,sample,current,result,now);
     }
     float apply(float factor,Response command,double seconds,double ramp=.5,uint64_t returned=0,
-                bool recovering=false) const {
+                bool recovering=false,bool verifiedReturn=false) const {
         // Ramp the exponential's speed from zero to normal over the selected interval
         // after a handoff. Integrate smoothstep so splitting a tick is harmless.
         // Do not backdate the new command into a load or pause. A storm can
@@ -583,8 +616,9 @@ struct Front {
             }
         }
         // Keep the normal start ramp. Only shorten the long tail after a
-        // real field outage, never a storm, travel, edit or selected slow pace.
-        if(recovering && !pace && seconds>0 && seconds<=.25 && factor>command.target)seconds*=2;
+        // field outage or verified dry return. Respect slower pace settings.
+        if((recovering || verifiedReturn) && !pace && seconds>0 && seconds<=.25 && factor>command.target)
+            seconds*=verifiedReturn?2.5:2.;
         return advance(factor,command,seconds,pace);
     }
 };
