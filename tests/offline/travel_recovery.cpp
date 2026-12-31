@@ -71,6 +71,60 @@ int main(){
     // Reproduce the observed late FRAME with a confirmed dry player and
     // controller. A wet field, a switch and stale samples must still yield.
     cfg.curve.cooperate=2;
+    for(int trial=0;trial<10;++trial){
+        SmartAdaptive smart;WeatherMailbox box;
+        uint64_t at=10000;
+        auto send=[&](unsigned mask,Proof proof,unsigned count=1){
+            auto raw=sky_message(at,mask,1,1,count,.4f,at);
+            raw.evidence={mask,mask,proof};box.put(raw);
+            return smart.inspect(box.get(),cfg,at,true);
+        };
+        for(int i=0;i<18;++i){at+=250;send(48,Proof::Agreement);}
+        MUST(smart.active);
+        if(trial!=1){
+            MUST(!smart.inspect(box.get(),cfg,at+531,true));
+            MUST(!smart.inspect(box.get(),cfg,at+750,true));
+        }
+        at+=trial==2?1501:1000;
+        if(trial==3)box.put(weather_message(at-1,0,0));
+        for(int i=0;i<=4;++i){
+            if(i)at+=trial==4 && i==2?450:250;
+            unsigned m=trial==5?32:trial==6 && i==2?49:52;
+            auto p=i==0?Proof::Start:i==1?Proof::Training:Proof::Agreement;
+            if(trial==7 && i==2)p=Proof::Conflict;
+            if(trial==8 && !i)p=Proof::Agreement;
+            MUST(send(m,p,trial==9 && i==2?2:1)==(trial<2 && i==4));
+        }
+        MUST(smart.gapReturns==unsigned(trial<2));
+        MUST(smart.fasterReturn(at,false,1.f,{.21f,false})==(trial<2));
+        MUST(!smart.fasterReturn(at+1,true,1.f,{.21f,false}));
+    }
+    std::cout<<"PASS dry gap recheck, worker hitch, eight rejected shortcuts\n";
+    for(unsigned m:{17u,18u}){
+        WeatherMailbox box;Front front;
+        auto run=[&](unsigned mask,float value,uint64_t at,unsigned overrides=0){
+            auto w=sky_message(at,mask,1,1,overrides,.6f,at);w.precip=value;
+            box.put(w);
+            return front.resolve(cfg,true,box.get(),at);
+        };
+        if(m==18){
+            for(int i=1;i<=4;++i)MUST(run(m,.2f,8000+250*i).target==1.f);
+            cfg.curve.snow=70;
+        }
+        auto base=adaptive_target(classify(m),cfg.calm,cfg.curve);
+        MUST(run(m,.1f,10000).target==base);
+        MUST(run(m,.1f,10250).target==base);
+        float low=run(m,.1f,10500).target;
+        MUST(low<base && low>=cfg.calm);
+        MUST(run(m,.1f,10500).target==low);
+        float higher=run(m,.95f,10750).target;
+        MUST(higher>low && higher<=base);
+        MUST(run(m,-1,11000).target==base && !front.wet.tracking);
+        MUST(run(m,0,11250).target==base);
+        MUST(run(m,.3f,11500,1).bypass);
+        MUST(run(m|64u,.1f,11750).target==1);
+    }
+    cfg.curve.snow=100;
     // Reproduce both nine-second pauses, with a fresh reader sequence.
     for(int test=0;test<14;++test){
         SmartAdaptive smart;

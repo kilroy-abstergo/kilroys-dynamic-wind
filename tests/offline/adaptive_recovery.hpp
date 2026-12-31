@@ -1,5 +1,55 @@
 namespace adaptive_recovery {
 void run(const fs::path& folder){
+    {
+        const auto now=GetTickCount64();
+        KilroyPublishWorldV6(17,1,1,0,.7f,now-100,Gate::Normal,17,17,Proof::Primary,.25f);
+        require_test(mailbox().get().precip==.25f,"V6 direct rain sample");
+        KilroyPublishWorldV6(17,1,1,0,.7f,now-90,Gate::Normal,17,16,Proof::Primary,.5f);
+        require_test(mailbox().get().precip<0,"reject inconsistent precipitation");
+        KilroyPublishWorldV6(17,1,1,1,.7f,now-80,Gate::Normal,17,17,Proof::NotDry,.5f);
+        require_test(mailbox().get().precip<0,"respect wet override");
+        KilroyPublishWorldV5(17,1,1,0,.7f,now-70,Gate::Normal,17,17,Proof::Primary);
+        require_test(mailbox().get().precip<0,"legacy field fallback");
+        AdaptiveHistory history;WindDisplay view{};
+        view.operational=true;view.mode=Mode::Adaptive;
+        history.observe(view,ReaderState::NoSnapshot,true);
+        require_test(history.gaps==0,"startup is not a field loss");
+        history.observe(view,ReaderState::Live,false);
+        history.observe(view,ReaderState::NoSnapshot,true);
+        history.observe(view,ReaderState::Live,false);
+        require_test(history.gaps==1 && history.returns==1,"real field loss counted");
+    }
+    for(unsigned scenario:{0u,1u,2u,3u}){
+        State replay(folder,Dispatch::Inline);g_state=&replay;
+        WindMenu panel;WeatherMailbox feedBox;
+        replay.ready=true;replay.startupIssue=WindIssue::None;
+        replay.nextFileCheck=999999;
+        select_mode(replay.cfg,Mode::Adaptive);
+        replay.cfg.wind.calm=.10f;replay.cfg.wind.curve.cooperate=2;
+        const bool travel=scenario<3;
+        const unsigned mask=scenario==0?32:scenario==1?56:52;
+        int first=-1,settled=-1;
+        for(int t=-20000;t<=6500;t+=10){
+            const uint64_t stamp=40000+t;
+            const bool loading=travel && t>=-8500 && t<0;
+            if(t%250==0 && (travel || t<=-1000 || t>=0)){
+                unsigned flags=t<0?48:mask;
+                auto raw=sky_message(stamp,flags,1,1,1,.4f,stamp);
+                raw.evidence={flags,flags,t==0?Proof::Start:t==250?Proof::Training:Proof::Agreement};
+                if(loading){raw=weather_message(stamp,0,0);raw.gate=Gate::Loading;}
+                feedBox.put(raw);
+            }
+            tick_engine(stamp,feedBox.get(),panel);
+            if(loading)require_test(replay.display.actual==100,"native throughout load");
+            if(t>=0 && replay.display.target<100){
+                if(first<0)first=t;
+                if(settled<0 && replay.display.actual==replay.display.target)settled=t;
+            }
+        }
+        std::cout<<"Replay "<<scenario<<" target_ms="<<first<<" display_settled_ms="<<settled<<"\n";
+        require_test(first==1000 && settled>=3000 && settled<=5000,"verified Classic recovery timing");
+        require_test(replay.smart.loadReturns==unsigned(travel) && replay.smart.gapReturns==unsigned(!travel),"recovery source");
+    }
     State s(folder,Dispatch::Inline);g_state=&s;
     WindMenu menu;
     s.ready=true;s.startupIssue=WindIssue::None;
