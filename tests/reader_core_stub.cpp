@@ -75,3 +75,13 @@ extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned 
 }
 #endif
 #endif
+
+#ifdef CHECK_V6
+static float wetValue=-1;
+extern "C" __declspec(dllexport) float ReceivedPrecip(){return wetValue;}
+extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV6(unsigned m,unsigned s,unsigned c,unsigned n,
+        float cover,unsigned long long stamp,Gate g,unsigned player,unsigned ctl,Proof proof,float wet){
+    wetValue=wet;
+    return KilroyPublishWorldV5(m,s,c,n,cover,stamp,g,player,ctl,proof);
+}
+#endif
