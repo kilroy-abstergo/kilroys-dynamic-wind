@@ -195,12 +195,15 @@ inline const char* adaptive_reason(const WindDisplay& v,ReaderState state,bool b
 // Remember brief gaps even if the next good sample beats the report writer.
 // A restored weather command is not proof of measured output recovery.
 struct AdaptiveHistory {
-    bool waiting=false;
+    bool waiting=false,seenLive=false;
     uint64_t gaps=0,returns=0;
     ReaderState lastGap=ReaderState::Unverified;
     void observe(const WindDisplay& v,ReaderState reader,bool bypass) noexcept {
         if(v.mode!=Mode::Adaptive || !v.operational || v.yielding ||
            reader==ReaderState::Paused){waiting=false;return;}
+        if(reader==ReaderState::Live)seenLive=true;
+        if(!seenLive && (reader==ReaderState::Unverified || reader==ReaderState::NoSnapshot ||
+           reader==ReaderState::NoFrames))return;
         if(reader!=ReaderState::Live){
             if(!waiting)++gaps;
             lastGap=reader;waiting=true;
@@ -218,7 +221,7 @@ inline std::string menu_status(const WindDisplay& v,ReaderState state) {
     }
     if(v.notice!=ProfileNotice::None)return profile_advice(v.notice).detail;
     if(v.checkingOverride)return "Native wind. Confirming the weather override has ended.";
-    if(v.smartProbing)return "Smart is checking one override for 3 seconds of steady dry field weather.";
+    if(v.smartProbing)return "Smart is checking one override for up to 3 seconds of steady dry field weather.";
     if(v.smartScaling)return "Smart has resumed field scaling with one persistent override.";
     if(v.yielding)return "Native wind while a weather override is active.";
     if(v.field.status==FieldStatus::Paused)return "Native wind until gameplay resumes.";

@@ -370,7 +370,8 @@ bool HudSurface::refresh(const HudState& state,bool chart,bool health){
     // Both bands use the full-frame transform to preserve pixel alignment.
     const auto row=[&](int y){return size_t((y+crestPad)*height_/panelHeight)*width_*4;};
     const size_t begin=row(chart?351:457);
-    const size_t end=row(health?486:457);
+    // Keep the percentage labels in sync with the chart at fractional DPI.
+    const size_t end=row(486);
     std::memcpy(pixels_+begin,base_.get()+begin,end-begin);
     Bitmap frame(width_,height_,width_*4,PixelFormat32bppPARGB,pixels_);
     if(frame.GetLastStatus()!=Ok)return false;
@@ -383,7 +384,7 @@ bool HudSurface::refresh(const HudState& state,bool chart,bool health){
         if(state.alert)alert_strip(g,state);
         else timeline_strip(g,state);
     }
-    if(health)health_strip(g,state,false);
+    health_strip(g,state,false);
     panelReady_=g.GetLastStatus()==Ok;
     return panelReady_;
 }

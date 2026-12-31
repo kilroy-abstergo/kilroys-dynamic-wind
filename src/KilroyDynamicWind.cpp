@@ -10,7 +10,7 @@
 #include <string>
 #include "hud.hpp"
 #include "runtime_check.hpp"
-static_assert(CDAL_API_VERSION==kilroy::requiredApi,"Review CDAL SDK updates before enabling them");
+static_assert(CDAL_API_VERSION==kilroy::requiredApi || CDAL_API_VERSION==11,"Review CDAL SDK updates before enabling them");
 #include "wind_thunk.hpp"
 #include "diagnostics.hpp"
 #include "profile_io.hpp"
@@ -49,6 +49,7 @@ struct State {
     AdaptiveHistory adaptiveHistory;
     AdaptiveWatch watch;
     SmartAdaptive smart;
+    uint64_t wetUsed=0,wetOverride=0,wetMissing=0;
     uint64_t nextFileCheck=0;
     std::string readerVersion="unknown";
     bool readerMismatch=false;
@@ -517,6 +518,7 @@ ReportPair capture_report(){
     add("adaptive_last_gap",s.adaptiveHistory.gaps?reader_advice(s.adaptiveHistory.lastGap).code:"none");
     add("reader_disk_version",s.readerVersion);
     add("reader_version_match",s.readerMismatch?"no":s.readerVersion=="unknown"?"unknown":"yes");
+    add("smart_verified_gap_returns",std::to_string(s.smart.gapReturns));
     add("smart_verified_load_returns",std::to_string(s.smart.loadReturns));
     add("smart_dry_transitions",std::to_string(s.smart.dryChanges));
     for(unsigned i=0;i<5 && i<s.recentCount;++i){
@@ -589,6 +591,12 @@ ReportPair capture_report(){
     add("wind_soft_returns",std::to_string(s.drive.softReturns));
     add("wind_steps_limited",std::to_string(s.drive.limited));
     add("wind_seconds_clipped",std::to_string(s.drive.skipped));
+    add("wet_polls_scaled",std::to_string(s.wetUsed));
+    add("wet_polls_override",std::to_string(s.wetOverride));
+    add("wet_polls_missing",std::to_string(s.wetMissing));
+    add("precipitation_sample",valid_factor(s.observation.precip)?std::to_string(s.observation.precip):"unavailable");
+    add("precipitation_tracking",s.front.wet.tracking?"active":"inactive");
+    add("precipitation_filtered",s.front.wet.tracking?std::to_string(s.front.wet.level):"unavailable");
     add("rain_gust_setting",std::to_string(c.wind.curve.rainGust));
     add("rain_gust_added_points",std::to_string(s.front.arrival.lift*100.f));
     add("hud_cover_percent",s.display.observedCover>=0?std::to_string(s.display.observedCover):"unavailable");
@@ -754,7 +762,10 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     watch.sample(w,c.wind,now);
     const bool fast=watch.recover(now,w,c.wind,operational,missedPause || edited || checking ||
         dt>1.5 || c.wind.mode!=s.display.mode,command,previousFactor);
-    float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause,fast);
+    const bool verifiedReturn=s.smart.fasterReturn(now,edited || checking || missedPause ||
+        !operational || c.wind.curve.pace!=0 || monitor.reader.unstable || dt>.25 || !w.confirmedPair() ||
+        s.front.current!=classify(w.mask),previousFactor,command);
+    float applied=s.drive.apply(s.front,previousFactor,command,dt,world_paused(w,now),missedPause,fast,verifiedReturn);
     s.smart.releaseFactor(previousFactor,command,applied,safeWeather && operational && !checking &&
         !missedPause && !edited && !monitor.reader.unstable && dt<=.2 && c.wind.mode==s.display.mode);
     if(watch.loading!=oldLoad || oldReturns!=watch.returns){
@@ -801,7 +812,7 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     if(operational && (view.mode==Mode::Adaptive || view.automatic) && !world_paused(w,now)){
         if(s.readerMismatch)view.smartHint=L"Core and Reader differ. Update both together.";
         else if(s.smart.releasing && !command.bypass)view.smartHint=L"Late reading. Easing back to game wind.";
-        else if(view.smartProbing)view.smartHint=L"Game wind while Smart checks 3s of dry weather.";
+        else if(view.smartProbing)view.smartHint=L"Game wind while Smart confirms dry weather.";
         else if(view.yielding && raw.overrides>1)view.smartHint=L"Multiple overrides. Game controls wind.";
         else if(view.yielding && raw.conflict)view.smartHint=L"Weather readings disagree. Game controls wind.";
         else if(view.yielding && raw.mask && !dry_evidence(raw.mask))view.smartHint=L"Weather override. Game controls wind.";
@@ -920,6 +931,12 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
         event(Level::Info,"TRAVEL","KDW-I412",std::string("pause ended, last_source=")+travel_name(s.travelWait.lastReason)+
               " duration_ms="+std::to_string(s.travelWait.lastDuration)+" gate="+gate_name(w.gate));
     }
+    if(w.history.sequence!=s.observation.history.sequence && operational && reader==ReaderState::Live &&
+       view.mode==Mode::Adaptive && (field.kind==Weather::Rain || field.kind==Weather::Snow)){
+        if(w.overrides)++s.wetOverride;
+        else if(w.precip<=0)++s.wetMissing;
+        else if(s.front.wet.tracking)++s.wetUsed;
+    }
     s.observation=w;
     const bool urgent=!s.lastTick || view.issue!=s.display.issue;
     const bool statusChange=urgent || view.notice!=s.display.notice || reader!=s.reader || view.mode!=s.display.mode ||
@@ -931,7 +948,9 @@ void tick_engine(uint64_t now,const WeatherMessage& raw,WindMenu& menu,bool canN
     if(statusChange)menu.set_status(menu_status(view,reader).c_str());
     if(s.weatherLog.due(now,changed,urgent)){
         if(s.diag.minimum<=Level::Info)
-            event(Level::Info,"WEATHER","KDW-I401",weather_event(view)+" reader="+reader_advice(reader).code);
+            event(Level::Info,"WEATHER","KDW-I401",weather_event(view)+" reader="+reader_advice(reader).code+
+                ((field.kind==Weather::Rain || field.kind==Weather::Snow)?
+                 (w.overrides?" wet=override":s.front.wet.tracking?" wet=tracking":" wet=field"):""));
         s.reportPending=true;
     }
     if(reader!=s.reader && (reader==ReaderState::SafeMode || reader==ReaderState::Configured ||
@@ -1176,16 +1195,27 @@ extern "C" __declspec(dllexport) void __cdecl KilroyPublishWorldV4(unsigned mask
 extern "C" __declspec(dllexport) int __cdecl KilroyReadWindV1(KilroyWindV1* out,uint32_t bytes) noexcept {
     return feed.read(out,bytes,GetTickCount64());
 }
-// The reader and core may be upgraded separately. V1-V4 remain unchanged.
-extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned mask,unsigned state,
+// The reader and core may be upgraded separately. V1-V5 remain unchanged.
+extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV6(unsigned mask,unsigned state,
         unsigned controller,unsigned overrides,float cover,ULONGLONG captured,kilroy::Gate gate,
-        unsigned player,unsigned ctl,kilroy::Proof proof) noexcept {
+        unsigned player,unsigned ctl,kilroy::Proof proof,float precip) noexcept {
     try{
         auto msg=kilroy::sky_message(GetTickCount64(),mask,state,controller,overrides,cover,captured);
         msg.gate=msg.unavailable?((state==2 && (gate==kilroy::Gate::ReadyGap || gate==kilroy::Gate::Loading))?
             gate:kilroy::Gate::Service):gate;
-        if(msg.captured && state==1)msg.evidence={player,ctl,proof};
+        if(msg.captured && state==1){
+            msg.evidence={player,ctl,proof};
+            if(msg.hasController && gate==kilroy::Gate::Normal && mask && mask==player && mask==ctl &&
+               proof==kilroy::Proof::Primary && !overrides && kilroy::valid_factor(precip))
+                msg.precip=precip;
+        }
         mailbox().put(msg);
     }catch(...){}
     return kilroy::handoff::available.load(std::memory_order_acquire)?0u:1u;
+}
+
+extern "C" __declspec(dllexport) unsigned __cdecl KilroyPublishWorldV5(unsigned mask,unsigned state,
+        unsigned controller,unsigned overrides,float cover,ULONGLONG captured,kilroy::Gate gate,
+        unsigned player,unsigned ctl,kilroy::Proof proof) noexcept {
+    return KilroyPublishWorldV6(mask,state,controller,overrides,cover,captured,gate,player,ctl,proof,-1.f);
 }

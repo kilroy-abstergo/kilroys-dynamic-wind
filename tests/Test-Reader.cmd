@@ -35,4 +35,11 @@ if errorlevel 1 exit /b 1
 cl /DCHECK_V2 /DCHECK_V3 /DCHECK_V4 /DCHECK_V5 /nologo /EHsc /O2 /std:c++17 /I"%CDAL_SDK%\bsx\include" /Fobuild\reader-v5\ tests\reader_lifecycle.cpp /Fe:build\reader-v5\reader-tests.exe
 if errorlevel 1 exit /b 1
 build\reader-v5\reader-tests.exe "%cd%\build\KilroyWindWeather.dll" "%cd%\build\reader-v5\KilroyDynamicWind.asi"
+if errorlevel 1 exit /b 1
+if not exist build\reader-v6 mkdir build\reader-v6
+cl /DCHECK_V2 /DCHECK_V3 /DCHECK_V4 /DCHECK_V5 /DCHECK_V6 /nologo /EHsc /O2 /std:c++17 /LD /Fobuild\reader-v6\ tests\reader_core_stub.cpp /link /OUT:build\reader-v6\KilroyDynamicWind.asi /IMPLIB:build\reader-v6\fixture.lib /INCREMENTAL:NO
+if errorlevel 1 exit /b 1
+cl /DCHECK_V2 /DCHECK_V3 /DCHECK_V4 /DCHECK_V5 /DCHECK_V6 /nologo /EHsc /O2 /std:c++17 /I"%CDAL_SDK%\bsx\include" /Fobuild\reader-v6\ tests\reader_lifecycle.cpp /Fe:build\reader-v6\reader-tests.exe
+if errorlevel 1 exit /b 1
+build\reader-v6\reader-tests.exe "%cd%\build\KilroyWindWeather.dll" "%cd%\build\reader-v6\KilroyDynamicWind.asi"
 exit /b %errorlevel%

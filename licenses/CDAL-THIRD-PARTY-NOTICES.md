@@ -16,12 +16,12 @@ The build copies the complete notice beside the overlay DLL as
 together with the other applicable CDAL/BSX notices. This dependency licence
 does not change the licence of CDAL/BSX or its new source files.
 
-## Dear ImGui and ReShade headers (BSX Overlay only)
+## Dear ImGui and ReShade headers (BSX Overlay and Companion preview)
 
 The optional overlay pins Dear ImGui **1.91.9b-docking**, commit
 `52fe0a05a7b1aa180a202bb24f0f2a049a9c1b7d`, and ReShade **6.5.1** headers,
-commit `f1332dfe8fb1c61a726d53af069cc2a2fcacae7f`. ImGui's Win32 and DX12
-backends are included. ReShade binaries are not built or redistributed.
+commit `f1332dfe8fb1c61a726d53af069cc2a2fcacae7f`. The overlay includes ImGui's Win32, DX11 and DX12 backends. Companion's
+BSX preview renderer also uses Dear ImGui and its DX11 backend. ReShade binaries are not built or redistributed.
 
 The DX12 backend is compiled through `bsx/overlay/imgui_dx12.cpp`, which replaces
 backend assertions with exceptions and bounds blocking GPU waits; upstream source
@@ -193,11 +193,11 @@ https://creativecommons.org/licenses/publicdomain
 
 ```
 
-## CDAL Studio
+## CDAL Companion
 
-`CDAL-Studio-*-setup.exe` and `cdal-studio.exe` are built with Tauri 2 (MIT / Apache-2.0), Svelte 5 (MIT), CodeMirror 6 (MIT), and the Rust crates listed in `Cargo.lock` (primarily MIT / Apache-2.0). The Studio installer also bundles `bsx-lua-run.exe`, which statically links LuaJIT (MIT, full notice in [LuaJIT](#luajit-bsx-lua-only) above).
+`CDAL-Companion-*-setup.exe` (`CDAL-Studio-*-setup.exe` through 0.9.2) and `cdal-studio.exe` are built with Tauri 2 (MIT / Apache-2.0), Svelte 5 (MIT), CodeMirror 6 (MIT), and the Rust crates listed in `Cargo.lock` (primarily MIT / Apache-2.0). The Studio installer also bundles `bsx-lua-run.exe`, which statically links LuaJIT (MIT, full notice in [LuaJIT](#luajit-bsx-lua-only) above).
 
-CDAL Studio bundles the following fonts via `@fontsource` under the SIL Open Font License, Version 1.1:
+CDAL Companion bundles the following fonts via `@fontsource` under the SIL Open Font License, Version 1.1:
 
 - **Hanken Grotesk** (`@fontsource/hanken-grotesk` 5.3.0): `Copyright 2021 The Hanken Grotesk Project Authors (https://github.com/marcologous/hanken-grotesk)`
 - **Martian Mono** (`@fontsource/martian-mono` 5.3.0): `Copyright 2020 The Martian Mono Project Authors (https://github.com/evilmartians/mono)`

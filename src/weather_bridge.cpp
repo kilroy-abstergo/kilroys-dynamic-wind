@@ -15,6 +15,8 @@ kilroy::TravelGuard travel;
 kilroy::TravelRetry travelRetry;
 bool afterSubscribed=false;
 using Publish4=void (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate);
+using Publish6=unsigned (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate,
+                                   unsigned,unsigned,kilroy::Proof,float);
 using Publish5=unsigned (__cdecl*)(unsigned,unsigned,unsigned,unsigned,float,ULONGLONG,Gate,
                                    unsigned,unsigned,kilroy::Proof);
 using Probe=Gate (__cdecl*)(kilroy::SwitchStability*,ULONGLONG,ULONGLONG,kilroy::SwitchReading*);
@@ -84,7 +86,7 @@ struct Observation {
     unsigned overrides=0,providerMask=0;
     bool hasMask=false;
     kilroy::Evidence evidence;
-    float cover=-1.f,providerCover=-1.f;
+    float cover=-1.f,providerCover=-1.f,precip=-1.f;
     bool controllerOff=false;
     ULONGLONG captured=0;
     const bsx_world_service_v1* provider=nullptr; // borrowed for this FRAME only
@@ -117,7 +119,7 @@ Observation observe(bool withController,ULONGLONG token){
         bsx_world_weather_v1 controller{};controller.struct_size=sizeof(controller);
         // A provider may populate only the common prefix without shortening
         // struct_size. Distinguish an untouched tail from explicit zero cover.
-        controller.cloudiness=-1.f;
+        controller.cloudiness=controller.precipitation=-1.f;
         // A prefix-only reply can advertise the controller yet leave its
         // count untouched. Only an explicit zero may admit dry tracking.
         constexpr auto untouched=(std::numeric_limits<decltype(controller.override_count)>::max)();
@@ -135,6 +137,10 @@ Observation observe(bool withController,ULONGLONG token){
         sample.hasMask=sample.known && controller.has_weather_ctrl==1 && controller.has_weather_mask==1 &&
             controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask);
         if(sample.hasMask)sample.evidence.controller=controller.weather_mask;
+        if(sample.hasMask && sample.field.mask==controller.weather_mask &&
+           controller.struct_size>=offsetof(bsx_world_weather_v1,precipitation)+sizeof(controller.precipitation) &&
+           std::isfinite(controller.precipitation) && controller.precipitation>=0.f && controller.precipitation<=1.f)
+            sample.precip=controller.precipitation;
         if(sample.field.corroborationKey && sample.known && controller.has_weather_ctrl==1 &&
            controller.has_weather_mask==1 && !sample.overrides &&
            controller.struct_size>=offsetof(bsx_world_weather_v1,weather_mask)+sizeof(controller.weather_mask) &&
@@ -161,6 +167,7 @@ void publish_weather(bool shuttingDown){
     const auto publish2=reinterpret_cast<Publish2>(GetProcAddress(core,"KilroyPublishWorldV2"));
     const auto publish3=reinterpret_cast<Publish3>(GetProcAddress(core,"KilroyPublishWorldV3"));
     const auto publish4=reinterpret_cast<Publish4>(GetProcAddress(core,"KilroyPublishWorldV4"));
+    const auto publish6=reinterpret_cast<Publish6>(GetProcAddress(core,"KilroyPublishWorldV6"));
     const auto publish5=reinterpret_cast<Publish5>(GetProcAddress(core,"KilroyPublishWorldV5"));
     const auto probe=reinterpret_cast<Probe>(GetProcAddress(core,"KilroySwitchSampleV1"));
     if(publish||publish2||publish3||publish4||publish5){
@@ -301,7 +308,10 @@ void publish_weather(bool shuttingDown){
         // Dropping a superseded frame preserves a newer pause or unload.
         if(token==epoch){
             if(note)note(static_cast<unsigned>(why),readyEvents,rejoins,hits);
-            if(publish5)bsxOnlyPath=publish5(sample.field.mask,sample.field.state,sample.known?1u:0u,
+            if(publish6 && publish5)bsxOnlyPath=publish6(sample.field.mask,sample.field.state,sample.known?1u:0u,
+                sample.overrides,sample.cover,sample.captured,sample.field.gate,
+                sample.evidence.player,sample.evidence.controller,sample.evidence.state,sample.precip)==1;
+            else if(publish5)bsxOnlyPath=publish5(sample.field.mask,sample.field.state,sample.known?1u:0u,
                 sample.overrides,sample.cover,sample.captured,sample.field.gate,
                 sample.evidence.player,sample.evidence.controller,sample.evidence.state)==1;
             else if(publish4)publish4(sample.field.mask,sample.field.state,sample.known?1u:0u,sample.overrides,
@@ -338,7 +348,7 @@ const bsx_plugin_info info={sizeof(bsx_plugin_info),BSX_API_VERSION,"Kilroy Wind
 }
 extern "C" BSX_EXPORT const bsx_plugin_info* bsx_plugin_query(){return &info;}
 extern "C" BSX_EXPORT int bsx_plugin_load(const bsx_interface* api){
-    if(host || !api || api->struct_size<sizeof(*api)||api->api_version<3||!api->subscribe||!api->unsubscribe||!api->get_service)return 0;
+    if(host || !api || api->struct_size<offsetof(bsx_interface,get_service)+sizeof(api->get_service)||api->api_version<3||!api->subscribe||!api->unsubscribe||!api->get_service)return 0;
     host=api;
     // This event is never replayed. Arm it before the recurring frame handler.
     if(api->subscribe(api->self,BSX_EVENT_WORLD_READY,world_ready,nullptr)!=BSX_OK){reset_reader();return 0;}

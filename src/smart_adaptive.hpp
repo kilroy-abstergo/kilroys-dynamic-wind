@@ -15,7 +15,14 @@ struct SmartAdaptive {
     bool releasing=false;
     uint64_t releaseCount=0,quickReturns=0;
     uint64_t loadSince=0,loadReturns=0;
-    bool postLoad=false;
+    bool postLoad=false,postGap=false;
+    uint64_t gapOrigin=0,gapSequence=0,gapReturns=0,blendAt=0;
+    unsigned gapMask=0;
+    bool fasterReturn(uint64_t now,bool cancel,float current,Response cmd) noexcept {
+        if(cancel || !active || cmd.bypass || now<blendAt || now-blendAt>5000 ||
+           current<=cmd.target+.001f)blendAt=0;
+        return blendAt!=0;
+    }
     float startFactor=-1.f;
     // A latched origin avoids compounding the release every worker tick.
     // Deliberately leave the reader and Smart approval off while fading.
@@ -51,6 +58,31 @@ struct SmartAdaptive {
         const bool loading=smartReady && w.gate==Gate::Loading && !w.safe &&
             !w.unavailable && !w.conflict && w.at && now>=w.at;
         const bool next=w.at!=last || w.history.sequence!=sequence;
+        // Keep only a hint for a new check, never extend stale authority.
+        // The worker can see either an expired duplicate or a new frame first.
+        if(smartReady && (active || releasing) && priorPair && steady>=8 &&
+           last && now>last && now-last>=releaseDryMs){
+            gapOrigin=last;gapSequence=sequence;gapMask=mask;
+        }
+        if(!smartReady || !w.confirmedPair() || !active)blendAt=0;
+        if(gapOrigin && (now<gapOrigin || now-gapOrigin>1750 || !smartReady ||
+           !w.safe || w.conflict || w.unavailable || w.gate!=Gate::Normal ||
+           w.overrides!=1 || !directNow || world_paused(w,now)))gapOrigin=0;
+        if(!smartReady || !eligible || !directNow || w.overrides!=1 || (next && ageMs>250))
+            postGap=false;
+        if(next){
+            if(gapOrigin){
+                postGap=smartReady && eligible && ageMs<=250 && w.at>gapOrigin &&
+                    w.at-gapOrigin>releaseDryMs && w.at-gapOrigin<=1500 &&
+                    w.history.sequence==gapSequence+1 && e.state==Proof::Start &&
+                    (gapMask==w.mask || (gapMask^w.mask)==4u);
+                gapOrigin=0;
+            }else if(postGap){
+                postGap=w.at>last && w.at-last>=200 && w.at-last<=directDryMs &&
+                    w.history.sequence==sequence+1 && (mask==w.mask || (mask^w.mask)==4u) &&
+                    (e.state==Proof::Training || e.state==Proof::Agreement);
+            }
+        }
         if(loading){
             if(active && priorPair && steady>=8 && last && w.at>=last && w.at-last<=sceneDryMs)
                 loadSince=w.at;
@@ -148,9 +180,12 @@ struct SmartAdaptive {
         if(matched && direct<6)++direct;
         // A missing player field may maintain continuity but never authorise
         // takeover. Only a current direct Agreement can finish the check.
-        const bool fast=postLoad && w.at-start>=1000 && polls>=5 && direct>=5 && w.confirmedPair();
+        const bool fast=(postLoad || postGap) && w.at-start>=1000 && polls>=5 && direct>=5 && w.confirmedPair();
         if(!active && (fast || (w.at-start>=3000 && polls>=11 && direct>=6 && e.state==Proof::Agreement))){
-            if(fast)++loadReturns;
+            if(fast){
+                if(postGap)++gapReturns;else ++loadReturns;
+                blendAt=now;
+            }
             postLoad=false;
             active=true;++resumes;
         }
@@ -158,7 +193,8 @@ struct SmartAdaptive {
         if(!w.confirmedPair() || !adjacent)steady=0;
         else if(steady<8)++steady;
         if(active)++scaledPolls;
-        reason=fast?"verified_load_return":active?(covered?"scaling_covered_dry":"scaling_confirmed_dry"):"checking_dry_field";
+        reason=fast?(postGap?"verified_gap_return":"verified_load_return"):active?(covered?"scaling_covered_dry":"scaling_confirmed_dry"):"checking_dry_field";
+        if(fast)postGap=false;
         return active;
     }
 };

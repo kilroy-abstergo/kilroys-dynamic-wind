@@ -92,12 +92,13 @@ bsx_result player(void* context,bsx_world_player_state_v1* out,char* why,size_t 
     if(result==Result::Truncated || result==Result::ShortMovie)out->struct_size=offsetof(bsx_world_player_state_v1,weather_mask);
     return BSX_OK;
 }
+static float testWet=.375f;
 bsx_result weather(void*,bsx_world_weather_v1* out,char* why,size_t size){
     ++controllerReads;
     if(!out || out->struct_size!=sizeof(*out))return BSX_E_ARGS;
     out->has_weather_ctrl=1;if(result!=Result::MissingCount)out->override_count=3;
     if(result==Result::FieldGap || result==Result::FieldAgrees){
-        out->has_weather_mask=1;out->weather_mask=32;out->override_count=fieldOverride;
+        out->has_weather_mask=1;out->weather_mask=32;out->override_count=fieldOverride;out->precipitation=testWet;
     }
     if(result!=Result::MissingCloud)out->cloudiness=.375f;
     if(result==Result::ShortCloud)out->struct_size=offsetof(bsx_world_weather_v1,cloudiness);
@@ -205,6 +206,15 @@ int wmain(int argc,wchar_t** argv){
     CHECK(next(32,1,1,0) && reportedGate()==unsigned(kilroy::Gate::ProviderField));
     std::cout<<"PASS intermittent gap after matching player and controller samples\n";
 #ifdef CHECK_V5
+#ifdef CHECK_V6
+    auto wet=reinterpret_cast<float(*)()>(GetProcAddress(core,"ReceivedPrecip"));
+    CHECK(wet && wet()==-1.f);
+    result=Result::FieldAgrees;
+    CHECK(next(32,1,1,0) && wet()==.375f);
+    testWet=1.1f;
+    CHECK(next(32,1,1,0) && wet()==-1.f);
+    std::cout<<"PASS V6 precipitation transport, missing player and invalid value\n";
+#endif
     auto proof=reinterpret_cast<unsigned(*)()>(GetProcAddress(core,"ReceivedProof"));
     CHECK(proof);
     fieldOverride=1;result=Result::FieldAgrees;

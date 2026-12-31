@@ -1,6 +1,6 @@
 # Kilroy's Dynamic Wind
 
-**Version 1.8.67 · Build 073 · Crimson Desert · Windows x64**
+**Version 1.8.68 · Build 074 · Crimson Desert · Windows x64**
 
 Set a breeze for clear days and let the wind build as a storm rolls in. Crimson Desert still decides when the weather changes, which way the wind blows and when a gust arrives. Kilroy scales the strength of the game's environmental wind.
 
@@ -10,11 +10,13 @@ Set a breeze for clear days and let the wind build as a storm rolls in. Crimson 
 
 *Build 044 panel rendered with simulated readings.* [Settings guide](FEATURES.md) · [Build from source](BUILDING.md) · [Changes since Build 019](CHANGELOG.md)
 
-## What's new in Build 073
+## What's new in Build 074
 
-After fast travel, Smart Adaptive can start bringing the wind back down sooner. In four tests it resumed about one second after the world became playable. Wind strength then eased toward the new target over several seconds.
+Smart Adaptive brings the wind back down faster after fast travel or a short break in dry weather readings. This faster transition applies to Classic. Steady and Cinematic keep their usual pace.
 
-Changes between clear skies, clouds and fog are smoother. F10 gives more detail when readings arrive late or the installed reader version differs from the core.
+Light showers can now feel different from heavy rain. Adaptive uses three matching weather samples to adjust wind strength when precipitation data is available. Snow gets a gentler adjustment. A lift of 100% keeps native wind, and storms still take priority. Weather overrides disable the precipitation adjustment.
+
+Build 074 passed offline tests. In-game confirmation is still needed for travel recovery and precipitation response. The reported fast travel freeze remains under investigation.
 
 ## After a cutscene or fast travel
 
@@ -22,7 +24,7 @@ During loading, the game controls the wind. If the wind stays at 100% once you c
 
 ## Smart Adaptive
 
-With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If loading interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
+With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If a load or a brief gap interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
 
 Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
@@ -35,12 +37,12 @@ Keep your INI. Smart (Adaptive only) is the default on a new install and applies
 | Definitive Mod Manager | **DMM Core** | Use **Mods → Import**. In **ASI Mods**, enable KilroyDynamicWind in the default `bin64` folder. |
 | Adaptive with DMM | **DMM Reader** in addition to DMM Core | Unzip the Reader manually and merge its `bin64` folder into the game root. Only the Core ZIP goes into DMM. |
 
-**Use one core.** Close the game and back up the Kilroy binaries, `bin64/KilroyDynamicWind.ini` and its `.lastgood` copy outside the game folder before upgrading. Leave your settings in place. The example INI is for reference. DMM may offer a separate **Update** action after import. Use it if offered, then confirm Build 073 in F10. DMM's **Delete** action can remove your INI.
+**Use one core.** Close the game and back up the Kilroy binaries, `bin64/KilroyDynamicWind.ini` and its `.lastgood` copy outside the game folder before upgrading. Leave your settings in place. The example INI is for reference. DMM may offer a separate **Update** action after import. Use it if offered, then confirm Build 074 in F10. DMM's **Delete** action can remove your INI.
 
 ### Requirements
 
 - **All modes** need a working x64 ASI loader, Microsoft Visual C++ x64 runtime and [CDAL](https://www.nexusmods.com/crimsondesert/mods/4659) with API 10+, the required exports and the database matching your game executable.
-- **Adaptive** also needs Build 073's `bin64/BSX/plugins/KilroyWindWeather.dll` and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Enable WorldReady and SnapshotProvider.
+- **Adaptive** also needs Build 074's `bin64/BSX/plugins/KilroyWindWeather.dll` and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use CDAL 0.11.0 with BSX and BSX.Lua 0.9.0, CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Enable WorldReady and SnapshotProvider.
 - **Optional** [Crimson Mod Menu](https://www.nexusmods.com/crimsondesert/mods/4701) adds live settings and controller bindings. Use borderless or windowed mode for the HUD.
 
 ## Your first minute in Pywel

@@ -67,7 +67,7 @@ public:
             const auto& old=latest_;
             if(!old.conflict && old.mask==sample.mask && old.captured==sample.captured &&
                old.hasController==sample.hasController && old.overrides==sample.overrides &&
-               old.cover==sample.cover && old.evidence==sample.evidence && old.gate==sample.gate)return;
+               old.precip==sample.precip && old.cover==sample.cover && old.evidence==sample.evidence && old.gate==sample.gate)return;
             const auto count=std::max(old.overrides,sample.overrides);
             if(old.conflict && old.overrides==count)return;
             sample=weather_message(sample.at,0,1,count?1:0,count);
