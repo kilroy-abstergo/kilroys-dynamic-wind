@@ -2,7 +2,7 @@
 
 Use Windows x64 with MSVC, the Windows SDK, the x64 assembler and the resource compiler. The command build uses the bundled HUD artwork generator. No game installation is required to build or run the offline tests.
 
-1. Obtain the official [CDAL SDK](https://github.com/cdal-dev/CDAL) with the matching BSX headers. The release build used the 0.10.0 SDK. The expected tree contains `include/cdal/cdal.hpp`, `lib/cdal.lib` and `bsx/include/bsx/world.h`.
+1. Obtain the official [CDAL SDK](https://github.com/cdal-dev/CDAL) with the matching BSX headers. The release build used the 0.11.0 SDK. The expected tree contains `include/cdal/cdal.hpp`, `lib/cdal.lib` and `bsx/include/bsx/world.h`.
 2. Extract the source in a writable directory. Open an **x64 Native Tools Command Prompt** there and point `CDAL_SDK` at the SDK root.
 3. Run the command build.
 
@@ -23,7 +23,7 @@ cmake --build build-cmake
 ctest --test-dir build-cmake --output-on-failure
 ```
 
-Use `build.cmd` for the separate four-version reader lifecycle tests. To replay a synthetic day after the command build, run `build\worker-tests.exe --day 4014`. The test uses temporary files and synthetic inputs. It does not launch the game.
+Use `build.cmd` for the separate six-version reader lifecycle tests. To replay a synthetic day after the command build, run `build\worker-tests.exe --day 4014`. The test uses temporary files and synthetic inputs. It does not launch the game.
 
 ## Sources
 

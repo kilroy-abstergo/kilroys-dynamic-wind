@@ -1,3 +1,12 @@
+## 1.8.68 | Build 074 | 31 December 2026
+
+- Smart Adaptive can recover sooner after a brief gap in matching dry weather readings.
+- Classic transitions settle faster after verified fast travel and dry weather recovery. Steady and Cinematic keep their selected pace.
+- Light rain and snow can soften wind when the reader confirms precipitation. Full lift and native storm wind are preserved.
+- Fixed an F10 chart redraw issue at some display scales.
+- The support report separates startup waiting from lost weather data and records precipitation tracking.
+- No new settings. Keep your INI and update the core and reader together.
+
 ## 1.8.67 | Build 073 | 22 December 2026
 
 - Smart Adaptive can resume after five matching dry readings over at least one second when loading interrupts stable wind control. The usual check takes at least three seconds.

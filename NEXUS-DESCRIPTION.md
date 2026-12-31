@@ -1,16 +1,18 @@
 # Kilroy's Dynamic Wind
 
-**Wind and Weather · Version 1.8.67 · Build 073**
+**Wind and Weather · Version 1.8.68 · Build 074**
 
 I made this after watching a patch of grass try to leave Pywel on a perfectly sunny afternoon. The tree beside it looked packed too.
 
 Choose how much wind you want on a clear day and let storms build back up. The game keeps control of the weather, gust timing and direction. Kilroy scales the environmental wind strength.
 
-## What's new in Build 073
+## What's new in Build 074
 
-After fast travel, Smart Adaptive can start bringing the wind back down sooner. In four tests it resumed about one second after the world became playable. Wind strength then eased toward the new target over several seconds.
+Smart Adaptive brings the wind back down faster after fast travel or a short break in dry weather readings. This faster transition applies to Classic. Steady and Cinematic keep their usual pace.
 
-Changes between clear skies, clouds and fog are smoother. F10 gives more detail when readings arrive late or the installed reader version differs from the core.
+Light showers can now feel different from heavy rain. Adaptive uses three matching weather samples to adjust wind strength when precipitation data is available. Snow gets a gentler adjustment. A lift of 100% keeps native wind, and storms still take priority. Weather overrides disable the precipitation adjustment.
+
+Build 074 passed offline tests. In-game confirmation is still needed for travel recovery and precipitation response. The reported fast travel freeze remains under investigation.
 
 ## After a cutscene or fast travel
 
@@ -18,7 +20,7 @@ During loading, the game controls the wind. If the wind stays at 100% once you c
 
 ## Smart Adaptive
 
-With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If loading interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
+With one active weather override in clear, cloudy or foggy conditions, Smart normally checks the player and controller readings for at least three seconds. If a load or a brief gap interrupted stable Smart control, five fresh matching readings over at least one second can shorten that check. Missing or conflicting readings cancel the shortcut. Rain, snow, storms, wind alone and multiple overrides keep this recovery path closed.
 
 Keep your INI. Smart (Adaptive only) is the default on a new install and applies once to profiles from before Build 054. If you saved another policy after that, this update respects it. To choose another policy, open **F5 → Dynamic Wind → Response → Weather overrides** with Crimson Mod Menu and save. That choice persists across restarts. Your wind mode, Calm strength, display settings and shortcuts stay as you set them.
 
@@ -55,12 +57,12 @@ Close the game first. Back up your Kilroy binaries and settings outside the game
 - **Vortex** · Install Atmosphere with the [Crimson Desert extension](https://www.nexusmods.com/site/mods/1746). Choose Core only or Core and Adaptive weather, then enable and deploy.
 - **DMM** · Import DMM Core in Mods → Import and enable it under ASI Mods. For Adaptive, extract DMM Reader manually and merge its bin64 folder into the game root. Only the DMM Core ZIP goes into the manager.
 
-If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 073 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
+If DMM offers Update after import, use it. Its Delete action can remove your settings. Confirm Build 074 in F10. Use one core and a matching reader. Remove the old Kilroy reader when switching to core only.
 
 ## What you need
 
 - **Core** · An x64 ASI loader, Microsoft Visual C++ x64 runtime and [CDAL](https://www.nexusmods.com/crimsondesert/mods/4659) with API 10+, the required exports and a matching game database.
-- **Adaptive** · The matching reader and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Enable WorldReady and SnapshotProvider.
+- **Adaptive** · The matching reader and [BSX with BSX.Lua](https://www.nexusmods.com/crimsondesert/mods/4660). Use CDAL 0.11.0 with BSX and BSX.Lua 0.9.0, CDAL 0.10.0 with BSX and BSX.Lua 0.8.0, or CDAL 0.9.2 with both at 0.7.2. Enable WorldReady and SnapshotProvider.
 - **Optional** · [Crimson Mod Menu](https://www.nexusmods.com/crimsondesert/mods/4701) for F5 settings, HUD layout and controller bindings. Use borderless or windowed mode for the HUD.
 
 ## Default shortcuts
